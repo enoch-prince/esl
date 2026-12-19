@@ -1,6 +1,6 @@
 # Serial monitor and logger specification
 
-Dec 19, 2026 · @EdTech
+Dec 19, 2026 · @EPK
 
 ## Overview and goals
 
@@ -8,16 +8,19 @@ The tool is a small desktop serial monitor for one microcontroller at a time. It
 
 The tool is called embedded-serial-logger, esl for short. The executable is esl.exe on Windows and esl on macOS and Linux.
 
-v1 has four goals:
+v1 has five goals:
 
-1. No line is lost because the board reset. The session survives resets, cable replugs and COM number changes without the user touching anything.
-2. Every received line reaches disk with a host timestamp, in a file whose name and folder the user chose before or during the session.
-3. One small executable per platform, with nothing to install beyond the operating system’s own webview.
-4. The tool keeps up with continuous output at 921600 baud with no dropped bytes and no visible UI lag.
+1. Reconnect logic never loses data. Every byte the operating system delivers while connected reaches the log file, or is counted and reported as lost. Bytes the board sends while its port does not exist on the PC (during USB re-enumeration) never reach the host and are outside this promise.
+2. The session survives resets, cable replugs and COM number changes without the user touching anything.
+3. Every received line reaches disk with a host timestamp, in a file whose name and folder the user chose before or during the session.
+4. One small executable per platform, with nothing to install beyond the operating system’s own webview.
+5. The tool keeps up with continuous output at 921600 baud with no dropped bytes and no visible UI lag.
 
 ## Scope
 
 v1 covers a single port with a user-selected baud rate and full text logging. It includes auto reconnect, file naming and rotation, per-line timestamps, reset markers, a release-for-flashing control, DTR and RTS controls, display filters, a send box, saved settings and a headless command-line mode.
+
+esl supports both kinds of USB serial connection: boards on their chip’s native USB port, and boards behind a USB to serial converter of any common make. Supported connection types sets out how each behaves and what esl does about it.
 
 These are deliberately left out of v1 and listed in the roadmap: monitoring several ports at once, live plotting, binary protocol decoding, crash backtrace decoding, network serial, and auto-update.
 
@@ -92,44 +95,84 @@ Received bytes flow down one path: reader, line assembler, then a split to the l
 
 ## Connection lifecycle and auto reconnect
 
-The session belongs to the device, not to the COM port. Once connected, the tool keeps reading until the user presses Disconnect, whatever happens to the port underneath.
+The session belongs to the device, not to the COM port. Once connected, esl keeps reading until the user presses Disconnect, whatever happens to the port underneath.
+
+### Supported connection types
+
+esl works the same way for native USB boards and for converters; the differences are in what happens on a reset and which defaults apply.
+
+| Type | Examples (USB VID) | On a board reset | How esl follows it | Reset and Boot buttons |
+| --- | --- | --- | --- | --- |
+| Native USB, USB Serial/JTAG | ESP32-C3, C6, S3, H2 (303A) | Port disappears, then reappears | Waiting for device, then reconnect; matched by serial number | Work; the USB peripheral maps DTR and RTS to reset |
+| Native USB, USB OTG CDC | ESP32-S2 or S3 running a TinyUSB CDC console (303A) | Port disappears; in download mode it may return with a different PID | Waiting for device, then reconnect under the application’s identity | Work only if the firmware handles them |
+| USB to serial converter | Silicon Labs CP210x (10C4); WCH CH340, CH343, CH9102 (1A86); FTDI FT232R, FT231X (0403); Prolific PL2303 (067B) | Port stays open; data pauses during the reboot | Stays Connected; the reset banner gives the reset marker | Work through the board’s auto-reset circuit |
+| Other | Any other VID, built-in UARTs, Bluetooth serial ports | Varies | Treated as a converter; matched by port name when there is no USB identity | Depend on the board’s wiring; see Reset line |
+
+When it connects, esl classifies the port by its VID: 303A is native USB, the converter VIDs above are converters, and anything else is Other. The type shows in the port list and the status bar, and the user can override it. The type sets two defaults: the resume trigger after Release (Re-enumeration for native USB, Manual otherwise) and which rows of the hardware matrix apply.
+
+The Reset line setting chooses which line the Reset button pulses: RTS (default, for the ESP32 auto-reset circuit) or DTR (for boards that reset on DTR, such as Arduino Uno style boards). With DTR selected, the Boot button is disabled.
 
 ### Connection states
 
 | State | Meaning | Leaves when |
 | --- | --- | --- |
-| Idle | No port selected or user disconnected | User presses Connect |
-| Connecting | Opening the port and applying settings | Open succeeds, or fails into Waiting |
+| Idle | No port selected, or the user disconnected | User presses Connect |
+| Connecting | Opening the port and applying settings | Open succeeds, or fails into Waiting or Port busy |
 | Connected | Reading and logging | Read error, user disconnect, or Release |
-| Waiting for device | Port gone or busy; polling for it | Matching device appears and opens |
-| Released | Port closed on purpose so a flasher can use it | User resumes, or auto resume fires |
+| Waiting for device | No port matches the device identity | Exactly one matching port appears and opens |
+| Port busy | The matching port exists but another program holds it | The port opens |
+| Ambiguous | Two or more ports match the identity | User picks one, or all but one disappear |
+| Released | Port closed on purpose so a flasher can use it | A resume trigger fires, or the user resumes |
 
-### Device identity
+The logger has its own state (Logging, Off, Logger error), described under Durability and data loss. A connection state never hides a logger error.
 
-On the first successful connect the tool records the device’s identity: USB VID, PID, USB serial number and port name. On every reconnect it looks for a port with the same VID, PID and serial number first, and falls back to the same port name. Windows can give a re-enumerated device a new COM number, so the name alone is not reliable. Ports with no USB details, such as a built-in UART, match by name only.
+### Device identity matching
+
+On the first successful connect esl records the device identity: USB VID, PID, USB serial number when the device reports one, and port name. Every reconnect applies these rules in order:
+
+1. Identity with a serial number: only a port with the same VID, PID and serial number matches. The port name is ignored, so a new COM number is followed and a stale one is never used.
+2. Identity with VID and PID but no serial number: a port with the same VID and PID matches. Many CH340 adapters report no serial number, so two identical boards are indistinguishable under this rule.
+3. Identity with no USB details (a built-in UART or a Bluetooth serial port): match by port name only.
+4. If two or more ports match, esl enters Ambiguous, lists the candidates with their port names, and waits for the user to choose. It never picks one silently. In --cli mode it prints the candidates and keeps waiting; -port or a full -match with a serial number resolves it.
 
 ### Reconnect rules
 
-1. A read that returns an error ends the Connected state. The tool writes a disconnect marker to the screen and the log, closes the port and enters Waiting for device.
-2. A read that returns zero bytes with no error is a normal timeout, not a disconnect. The reader uses a 100 ms read timeout so it can notice stop requests promptly.
-3. While waiting, the tool polls the enumerator every 250 ms. When the device reappears it reopens with the same settings and writes a reconnect marker that names the port and VID:PID.
-4. A port that exists but cannot be opened (another program holds it, or Windows reports access denied) counts as busy. The tool keeps retrying every second and shows Port busy in the status bar.
-5. Waiting has no timeout by default. The user can cancel at any time with Disconnect.
-6. Changing the baud rate or framing while connected applies live through the library’s SetMode call, without closing the port.
+1. A read that returns an error ends Connected. esl writes a disconnect marker, closes the port and enters Waiting for device.
+2. A read that returns zero bytes with no error is a normal timeout, not a disconnect. The read timeout is 100 ms so the reader notices stop requests promptly.
+3. While waiting, esl polls the enumerator every 250 ms. Polling never opens a port.
+4. An open that fails because another program holds the port enters Port busy and retries every second. Any other open error is shown with the operating system’s message and also retried every second.
+5. Waiting has no timeout. The user can cancel at any time with Disconnect.
+6. Reconnect time is measured from the first enumerator poll that lists a matching port to the moment the port is open with its mode applied. The target is 1 second or less. The time from disconnect to that first listing depends on the board’s reboot and the operating system’s enumeration; esl logs it in the reconnect marker but does not control it.
 
-### Reset lines on open
+### Live settings changes
 
-Most ESP32 boards wire RTS to the chip’s EN pin and DTR to GPIO0 through an auto-reset circuit, so toggling those lines resets the board. Opening a port can toggle them by accident. The tool offers three policies for what happens on open:
+Changing baud rate or framing while connected calls the library’s SetMode. On success esl writes a settings-change marker and saves the new value. On failure the port stays open in its previous mode, the control reverts to the previous value, the status bar shows the operating system’s error, and nothing is saved. A failed SetMode never closes the port.
 
-- Hold low (default): both lines stay deasserted, so connecting does not reset the board.
-- Reset on connect: pulse RTS for 100 ms after opening, so the log starts from a clean boot.
-- Leave to driver: the tool does not touch the lines.
+### DTR and RTS
 
-Where the library version supports it, the lines are set in the open call itself (Mode.InitialStatusBits) so there is no glitch at all. Otherwise they are set immediately after open.
+Asserted means the line is logically on (SetDTR(true)); on a USB to UART bridge the physical pin goes low when asserted. On the common ESP32 auto-reset circuit, asserting RTS alone holds EN low (chip in reset), asserting DTR alone pulls GPIO0 low (boot mode select), and asserting both or neither leaves the chip running. This mapping is adapter and board dependent; boards on their native USB port (ESP32-C3, C6, S3) implement reset inside the USB peripheral and may respond differently. Each board in the test matrix is checked against the table below.
+
+| Action | Line sequence |
+| --- | --- |
+| Open: Hold low (default) | Open with InitialStatusBits set to DTR off, RTS off. No reset. |
+| Open: Reset on connect | Open with both off, then RTS on for 100 ms, then RTS off. |
+| Open: Assert both | Open with InitialStatusBits set to DTR on, RTS on. For firmware that only sends while DTR is on, which some native USB CDC stacks do. |
+| Reset button | DTR off, RTS on for 100 ms, RTS off. |
+| Boot button | DTR off and RTS on for 100 ms; then DTR on and RTS off for 50 ms; then DTR off. This is esptool’s classic sequence. |
+
+InitialStatusBits is always set: when it is left empty, go.bug.st/serial asserts both lines on open. The manual DTR and RTS toggles (PC-8) start in the state the open policy sets. The Reset and Boot buttons override the lines while they run, then restore the toggle state.
 
 ### Release for flashing
 
-Release closes the port and enters Released, so esptool or the Arduino IDE can upload firmware. Auto resume is on by default and works as follows. The tool first waits until it has seen the port busy, which means the flasher has taken it. It then waits until the port is free again and reconnects, so the first boot after the upload is captured. If no flasher takes the port within 60 seconds, the tool stops waiting and shows a Resume button. This prevents the tool grabbing the port back before the user has started the upload.
+Release closes the port and enters Released so esptool or the Arduino IDE can upload. Windows opens serial ports exclusively, so probing a released port by opening it could make the flasher fail with “port busy”. esl therefore offers three resume triggers, chosen in settings:
+
+| Trigger | How it works | Default |
+| --- | --- | --- |
+| Manual | The user presses Connect (or Ctrl+K) after the upload | On for every board |
+| Re-enumeration | esl watches the enumerator without opening anything. When the device disappears and reappears, which a native USB board does when the flasher resets it, esl waits 2 s and reconnects | On for native USB boards |
+| Timed probe | After a grace period (default 15 s, counted from the Release press), esl tries to open the port once a second. It reconnects after three probes in a row succeed. A flasher started during a probe may report the port busy | Off |
+
+Released has no timeout. Disconnect cancels it.
 
 ## Functional requirements
 
@@ -140,67 +183,80 @@ All requirements below are in v1 unless marked otherwise. IDs are for referencin
 | ID | Requirement |
 | --- | --- |
 | PC-1 | List available ports with name, description, VID:PID and USB serial number. Refresh on demand, and every 2 s while disconnected. |
-| PC-2 | Baud rate from a preset list (300 to 2000000) or typed in as a custom value. Default 115200. |
+| PC-2 | Baud rate from a preset list (300 to 2000000) or a custom whole number from 50 to 4000000. Default 115200. A value the driver rejects follows the SetMode failure rule. |
 | PC-3 | Data bits (5 to 8), parity (none, even, odd, mark, space) and stop bits (1, 1.5, 2) in an advanced panel. Default 8N1. |
 | PC-4 | One Connect and Disconnect toggle. |
-| PC-5 | Auto reconnect on by default, with a toggle to turn it off. Behaviour as in Connection lifecycle. |
-| PC-6 | Baud and framing changes apply live while connected. |
-| PC-7 | DTR and RTS policy on open: Hold low (default), Reset on connect, or Leave to driver. |
-| PC-8 | Reset device button (pulses RTS for 100 ms) and Boot mode button (holds DTR during the reset pulse, to enter the ROM bootloader). |
-| PC-9 | Release for flashing, with auto resume as in Connection lifecycle. |
+| PC-5 | Auto reconnect on by default, with a toggle to turn it off. |
+| PC-6 | Baud and framing changes apply live while connected, with the failure rule in Live settings changes. |
+| PC-7 | Open policy for DTR and RTS: Hold low (default), Reset on connect, or Assert both. |
+| PC-8 | Manual DTR and RTS toggles that show and set each line’s current state. They start in the state the open policy sets. |
+| PC-9 | Reset and Boot buttons using the sequences in the DTR and RTS table, restoring the toggle state afterwards. |
+| PC-10 | Release for flashing, with the resume triggers in Release for flashing. |
+| PC-11 | When the state is Ambiguous, a picker lists the matching ports and connects to the one chosen. |
+| PC-12 | Connection type (native USB, converter or other) classified from the VID, shown in the port list and status bar, with a manual override. It sets the default resume trigger. |
+| PC-13 | Reset line setting: RTS (default) or DTR. With DTR, the Reset button pulses DTR for 100 ms and the Boot button is disabled. |
 
 ### Logging
 
 | ID | Requirement |
 | --- | --- |
-| LG-1 | Logging is a separate toggle from the connection, so the user can watch without writing a file. |
-| LG-2 | Folder picker (default: a logs folder beside the executable) and a filename template field with a live preview of the resulting name. Tokens are defined in Log file format and naming. |
-| LG-3 | Rename the current log while recording. The tool flushes and closes the file, renames it on disk, then reopens it in append mode. This avoids Windows refusing to rename an open file. |
-| LG-4 | Start new file without disconnecting. It takes the current template or a name typed in at that moment. |
+| LG-1 | Logging is a separate toggle from the connection, on by default. Turning it on opens a new file from the template (the if-exists rule applies). Turning it off writes every line already received, adds a logging-stopped marker and closes the file. Markers are logged even while disconnected. |
+| LG-2 | Folder picker (default: a logs folder beside the executable) and a filename template field with a live preview of the resulting name. |
+| LG-3 | Rename the current file. The new name is checked before anything closes; an invalid or existing name is rejected and logging continues unchanged. A valid rename is a file boundary operation. |
+| LG-4 | New file without disconnecting, from the template or a name typed in at that moment. It is a file boundary operation. |
 | LG-5 | Every line in the file carries a host timestamp, whether or not timestamps are shown on screen. |
-| LG-6 | The writer flushes on every complete line and at least every 250 ms. |
-| LG-7 | Rotation by size (default 50 MB) and optionally at local midnight. Continuation files take a \_part2, \_part3 suffix. |
-| LG-8 | Never overwrite an existing file. If the name exists, append \_1, \_2 and so on. A setting switches to appending to the existing file instead. |
-| LG-9 | Write markers for connect, disconnect, reconnect, release, resume, baud change and detected board reset. |
-| LG-10 | Insert note: the user types a note and it is written to the log as a marker line, for example “changed sensor wiring”. |
-| LG-11 | Option to also save the raw bytes to a .bin file beside the log. Target v1.1. |
+| LG-6 | Write and sync timing as in Durability and data loss. |
+| LG-7 | Rotation by size (default 50 MB) and optionally at local midnight, named by the naming algorithm. Rotation is a file boundary operation. |
+| LG-8 | If the target name exists: add a numeric suffix (default) or append to the existing file. No mode ever overwrites a file. |
+| LG-9 | Markers for connect, disconnect, reconnect, release, resume, settings change, detected reset, file boundaries, logger errors and data loss. |
+| LG-10 | Insert note: the user types a note and it is written as a marker line. |
+| LG-11 | Logger error state on any open, write, sync or rename failure, as in Durability and data loss. |
+| LG-12 | Option to also save the raw bytes to a .bin file beside the log. Target v1.1. |
 
 ### Display
 
 | ID | Requirement |
 | --- | --- |
-| DS-1 | Scrollback of 20,000 lines by default, adjustable. Older lines drop off screen but stay in the file. |
+| DS-1 | Scrollback of 20,000 lines by default, adjustable. Older lines leave the screen but stay in the file. Each line keeps its raw bytes as well as its text, for hex view. |
 | DS-2 | Autoscroll that pauses when the user scrolls up, with a Jump to latest button. |
 | DS-3 | Show or hide timestamps on screen. |
-| DS-4 | Filter to show only lines matching plain text or a regular expression. Highlight rules colour matching lines, with defaults for ERROR, WARN and the ESP-IDF E, W and I prefixes. |
-| DS-5 | Search with next and previous. |
-| DS-6 | Hex view toggle for the visible buffer. |
-| DS-7 | ANSI colour codes from ESP-IDF logs are rendered on screen and stripped from the file by default. |
-| DS-8 | Clear screen, which never touches the log file. |
-| DS-9 | Status bar with connection state, port, baud, bytes and lines received, current log file name and size, and session duration. |
+| DS-4 | Filter showing only matching lines. Plain text by default, case-insensitive. A regex toggle switches to Go regular expression (RE2) syntax, case-sensitive unless the pattern starts with (?i). An invalid pattern outlines the field in red and leaves the view unfiltered. The filter affects the screen only. |
+| DS-5 | Highlight rules: an ordered list of pattern and colour pairs; the first rule that matches colours the whole line. Defaults: lines starting E ( red, W ( amber, then any line containing ERROR red or WARN amber. |
+| DS-6 | Search with next, previous and a match count, using the same plain or regex rules as the filter. Search covers the scrollback only, not the file, and wraps at either end with a notice. |
+| DS-7 | Hex view of the raw bytes for the lines in the scrollback: 16 bytes per row, an offset column counted from the start of each line, and an ASCII column showing a dot for non-printable bytes. Filter and search stay text-based. |
+| DS-8 | ANSI colour codes from ESP-IDF logs are rendered on screen and stripped from the file by default. |
+| DS-9 | Clear screen, which never touches the log file. |
+| DS-10 | Status bar with connection state, logger state, port, baud, bytes and lines received, resets seen, current log file name and size, and session duration. |
 
 ### Sending
 
 | ID | Requirement |
 | --- | --- |
-| SD-1 | Input line that sends on Enter, with a line ending selector: none, LF, CR or CRLF. |
+| SD-1 | Input line that sends on Enter, with a line ending selector: none, LF, CR or CRLF. Sending is disabled unless the state is Connected. |
 | SD-2 | Command history with up and down arrows, 50 entries, kept between sessions. |
-| SD-3 | Sent lines appear on screen and in the log with a >> prefix. |
+| SD-3 | Sent lines appear on screen and in the log with a > prefix. |
 
 ### Reset detection
 
 | ID | Requirement |
 | --- | --- |
-| RD-1 | Detect the ESP32 ROM boot banner (a line starting rst:0x) and write a reset marker with the reason text the ROM prints, for example SW\_CPU\_RESET or POWERON\_RESET. |
-| RD-2 | Count resets per session and show the count in the status bar. |
-| RD-3 | Optional setting: start a new log file on every detected reset. Off by default. |
+| RD-1 | A received line is a reset banner when it starts with rst:0x followed by hex digits and is at most 120 characters long. Text elsewhere in a line never counts. |
+| RD-2 | The reset reason is the text inside the first parentheses after the code, for example SW\_CPU\_RESET. With no parentheses the reason is “code 0x” plus the digits. esl writes a reset marker with the reason. |
+| RD-3 | Count resets per session and show the count in the status bar. |
+| RD-4 | Optional setting: start a new log file on every detected reset. Off by default. |
+| RD-5 | Unit tests use banners captured from each supported family (ESP32, S2, S3, C3, C6), including false-positive cases such as an application printing rst: mid-line. |
 
 ### Settings and headless mode
 
 | ID | Requirement |
 | --- | --- |
-| ST-1 | Remember the last device identity, baud, framing, DTR and RTS policy, log folder, filename template, highlight rules and window size. |
-| ST-2 | esl --cli takes the same options as flags and runs until interrupted with Ctrl+C. Flags are listed in Configuration and command-line flags. |
+| ST-1 | Remember the last device identity, serial settings, DTR and RTS policy, resume trigger, log folder, filename template, highlight rules and window size. |
+| ST-2 | esl.json carries a version number. On load esl validates it: unknown keys are ignored, missing keys take defaults, and older versions are migrated forward in code. |
+| ST-3 | Writes are atomic: write esl.json.tmp, sync it, then rename it over esl.json. |
+| ST-4 | A file that fails to parse or validate is renamed to esl.json.bad with a timestamp, defaults are loaded, and a banner says so. |
+| ST-5 | One instance per settings file, enforced with a lock file (esl.lock). A second instance runs with the settings read-only, never saves, and shows a notice. |
+| ST-6 | Precedence: command-line flags, then esl.json, then built-in defaults. A --cli run never writes esl.json. |
+| ST-7 | esl --cli runs until Ctrl+C, then writes every line already received, closes the file and exits. Exit codes: 0 after a normal stop, 1 for invalid flags or settings, 3 when the log folder cannot be written at start. |
 
 ## User interface layout
 
@@ -208,7 +264,7 @@ The window is one screen with five horizontal bands and no tabs or dialogs in no
 
 | Band | Contents |
 | --- | --- |
-| Connection bar | Port dropdown with refresh, baud dropdown with custom entry, Connect toggle, auto reconnect toggle, DTR and RTS policy, Reset, Boot and Release buttons, an Advanced button for framing |
+| Connection bar | Port dropdown with refresh, baud dropdown with custom entry, Connect toggle, auto reconnect toggle, DTR and RTS open policy, manual DTR and RTS toggles, Reset, Boot and Release buttons, an Advanced button for framing |
 | Log bar | Logging toggle, folder button, filename template field with live preview, Rename, New file, Insert note |
 | Console | Monospace text area with the received lines, timestamps column (toggle), filter field, search, hex toggle, Clear, Jump to latest |
 | Send bar | Input line, line ending selector, Send button |
@@ -218,38 +274,68 @@ The console renders only the rows in view (virtual scrolling), so a 20,000-line 
 
 ## Log file format and naming
 
-Log files are UTF-8 text, one received line per file line, each prefixed with a host timestamp. Anyone can open them in a text editor or parse them with a short script.
+Log files are UTF-8 text, one received line per file line, each with a host timestamp and a one-character kind prefix. The rules below are exact so another program can parse a log back into the bytes the board sent.
 
 ### File header
 
-Each file starts with a short header block whose lines begin with #:
+Each file starts with header lines beginning with #:
 
 ```
 # esl 1.0.0
 # started 2026-12-19 14:03:22.481 +00:00
 # port COM5  usb 303A:1001  serial 48:CA:43:xx:xx:xx
-# settings 115200 8N1  dtr/rts hold-low
+# settings 115200 8N1  dtr/rts hold-low  timestamps local
 ```
 
 ### Line format
 
 ```
 2026-12-19 14:03:22.481 | I (312) wifi: connected to AP
+2026-12-19 14:03:22.731 | Enter command> 
+2026-12-19 14:03:24.090 + status ok
 2026-12-19 14:03:25.002 # --- disconnected (read error) ---
-2026-12-19 14:03:26.118 # --- reconnected COM5 (303A:1001) ---
+2026-12-19 14:03:26.118 # --- reconnected COM5 (303A:1001) after 1.1 s ---
 2026-12-19 14:03:26.140 # --- reset detected: SW_CPU_RESET ---
-2026-12-19 14:03:30.511 >> status
+2026-12-19 14:03:30.511 > status
 2026-12-19 14:03:41.000 # note: changed sensor wiring
 ```
 
-A | marks received data, # marks a tool marker or note, and >> marks a line the user sent. The timestamp is the arrival time of the line’s first byte, in local time, to the millisecond. The time zone offset is in the header. A setting switches to UTC in ISO 8601 form.
+| Prefix | Meaning |
+| --- | --- |
+| \| | A received line |
+| + | The rest of a received line whose start was already written (after a partial flush or a split long line) |
+| # | A marker or note from esl |
+| > | A line the user sent |
 
-### Line assembly rules
+Local timestamps use the form 2026-12-19 14:03:22.481, the PC’s local time with millisecond precision and no offset on each line; the offset is in the header. If the offset changes during a run (a daylight saving change), esl writes a # timezone marker with the new offset. UTC mode uses RFC 3339 with a Z suffix: 2026-12-19T14:03:22.481Z. Timestamps come from the wall clock; if it jumps backwards by more than one second (a clock correction), esl writes a marker with the size of the jump and does not alter later timestamps.
 
-1. A line ends at LF. A CR directly before LF is dropped, and a lone CR also ends a line.
-2. If 250 ms pass with no new byte, the pending partial line is emitted. Prompts without a newline still appear and still reach the file.
-3. Bytes that are not valid UTF-8 are written as \\xNN escapes, so the file always stays valid text.
-4. ANSI escape sequences are stripped from the file by default and kept on screen.
+### Line assembly
+
+The assembler keeps its state across reads, so a line, a CRLF pair, an escape sequence or a UTF-8 character split between two reads is handled the same as one that arrives whole.
+
+1. LF ends a line.
+2. CR followed by LF ends a line and the CR is dropped. After a CR the assembler waits for the next byte: if it is LF the pair is one ending; any other byte means the CR ended the line on its own; if no byte arrives within 250 ms, the CR ends the line.
+3. Partial flush: when 250 ms pass with no new byte and a line has started, the pending bytes are written as a | line. Bytes that later complete it are written as a + line.
+4. A line longer than 4096 bytes is split at that length and continues as a + line.
+5. Each line’s timestamp is the arrival time of its first byte.
+6. ANSI handling for the file (on by default): CSI sequences (ESC \[ through a final byte from 0x40 to 0x7E) and OSC sequences (ESC \] through BEL or ESC \\) are removed. A sequence still unfinished after 64 bytes is abandoned and its bytes are escaped as below. The screen keeps the sequences and renders their colours.
+7. UTF-8 is decoded by a streaming decoder that carries up to three bytes of an unfinished character into the next read. Every byte that is not part of a valid character (a stray continuation byte, an overlong form, a surrogate, a value above U+10FFFF, or a character cut off by the end of a line) is written as \\xNN with uppercase hex, one escape per byte.
+8. Control bytes other than TAB that remain after ANSI handling (0x00 to 0x1F and 0x7F) are written as \\xNN.
+9. A backslash in received text is written as \\\\, so escapes in the file are never ambiguous.
+10. The closing marker of each file states how many bytes were escaped.
+
+### File boundaries
+
+Rename, new file and rotation are file boundary operations. All of them run inside the log writer, the only code that touches the file, and follow the same steps:
+
+1. The request enters the writer’s queue behind the lines already received. Every line received before the request goes to the old file; every later line goes to the new one.
+2. A pending partial line is written to the old file as a | line; its remaining bytes go to the new file as a + line.
+3. The writer adds a closing marker naming the next file and the reason, then writes, syncs and closes the old file.
+4. For a rename, the closed file is renamed. Otherwise the next name comes from the naming algorithm.
+5. The writer opens the new file, writes its header and a marker naming the previous file.
+6. If any step fails, the logger enters Logger error with the incoming lines held in the spool, and the old file is left in place.
+
+The reader never waits for the writer, so no byte is read late or dropped while a boundary is in progress.
 
 ### Filename template
 
@@ -258,102 +344,184 @@ The default template is `{label}_{date}_{time}.log`, where label defaults to esp
 | Token | Expands to | Example |
 | --- | --- | --- |
 | {label} | Free text the user sets per project | flowmeter |
-| {date} | Local date at file start | 2026-12-19 |
-| {time} | Local time at file start | 140322 |
-| {port} | Port name, made safe for file names | COM5, ttyUSB0 |
+| {date} | Local date when the file starts | 2026-12-19 |
+| {time} | Local time when the file starts | 140322 |
+| {port} | Port name | COM5, ttyUSB0 |
 | {baud} | Current baud rate | 115200 |
 | {vidpid} | USB VID and PID | 303A-1001 |
-| {n} | Session counter, increases with each new file | 3 |
+| {n} | Session counter | 3 |
 
-Characters that are invalid in Windows file names are replaced with an underscore on every platform, so logs copy cleanly between machines.
+### Naming algorithm
+
+1. Expand the template into a single file name. Path separators (/ and \\), the characters : \* ? “ < > | and control characters become an underscore, so the result can never leave the chosen folder. Trailing dots and spaces are removed, and the name is normalised to Unicode NFC.
+2. A name that matches a reserved Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), with or without an extension, gets a leading underscore. An empty result becomes esl.log.
+3. Names longer than 120 characters are cut before the extension.
+4. If-exists rule: in suffix mode (default), esl uses the first free name of name.log, name\_1.log, name\_2.log and so on. In append mode it appends to the existing file after a new header. Neither mode overwrites.
+5. Size rotation keeps the base name and adds \_part2, \_part3 and so on, then applies the if-exists rule to the result.
+6. Midnight rotation expands the template again (so {date} changes) and restarts the part count.
+7. When size and midnight rotation fall due together, esl rotates once and names both reasons in the marker.
+8. A user rename sets a new base name and restarts the part count.
+9. {n} starts at 1 when esl starts and goes up by one for each new file from New file, logging turned on, or a reset-triggered file. Rotation and rename do not change it.
 
 ## Configuration and command-line flags
 
-Settings live in esl.json beside the executable, and logs go to a logs folder beside it, so the tool is portable: copy the folder to another PC or a USB stick and everything moves together. Relative paths in the file resolve against the executable’s folder. On macOS that is the folder holding the .app bundle, since writing inside the bundle would break its signature. If the folder is not writable (for example under Program Files), esl falls back to an esl folder in the user config directory (%AppData% on Windows, \~/Library/Application Support on macOS, \~/.config on Linux) and says so in the status bar. Flags given with --cli override the file for that run.
+Settings live in esl.json and logs go to a logs folder, both beside the executable, so the tool is portable: copy the folder to another PC or a USB stick and everything moves together. Relative paths in the file resolve against that folder.
+
+### Settings location by platform
+
+| Platform | Portable location | Fallback when that folder cannot be written |
+| --- | --- | --- |
+| Windows | Folder holding esl.exe | %AppData%\\esl |
+| macOS | Folder holding esl.app (the bundle itself is never modified, since that would break its signature) | \~/Library/Application Support/esl |
+| Linux | Folder holding the esl binary | \~/.config/esl |
+
+When esl uses the fallback it says so in the status bar. Loading, validation, atomic saving, corruption recovery, locking and precedence follow ST-2 to ST-6.
 
 ### Settings file
 
 ```json
 {
+  "version": 1,
   "device": { "port": "COM5", "vid": "303A", "pid": "1001", "serial": "48:CA:43:xx:xx:xx" },
-  "serial": { "baud": 115200, "dataBits": 8, "parity": "none", "stopBits": 1, "dtrRts": "hold-low" },
-  "reconnect": { "enabled": true, "pollMs": 250, "autoResumeAfterFlash": true },
-  "log": { "enabled": true, "folder": "logs", "template": "{label}_{date}_{time}.log",
-           "label": "esp32", "rotateMB": 50, "rotateDaily": false, "stripAnsi": true, "utc": false,
-           "newFileOnReset": false, "ifExists": "suffix" },
+  "serial": { "baud": 115200, "dataBits": 8, "parity": "none", "stopBits": 1, "openPolicy": "hold-low", "resetLine": "rts", "type": "auto" },
+  "reconnect": { "enabled": true, "pollMs": 250, "resume": "re-enumeration", "probeGraceSec": 15 },
+  "log": { "enabled": true, "folder": "logs", "template": "{label}_{date}_{time}.log", "label": "esp32",
+           "ifExists": "suffix", "rotateMB": 50, "rotateDaily": false, "newFileOnReset": false,
+           "stripAnsi": true, "utc": false, "syncMs": 1000, "spoolMB": 64 },
   "display": { "scrollback": 20000, "showTimestamps": true, "highlights": [ { "match": "^E \\(", "color": "red" } ] },
   "send": { "lineEnding": "crlf", "history": [] }
 }
 ```
 
-### CLI flags
+### Command-line flags
 
-Headless mode starts with --cli; every flag below applies only in that mode.
+Headless mode starts with --cli. Every serial, reconnect and log setting has a flag; display and send settings do not apply in headless mode. Settings not given as flags come from esl.json.
 
 | Flag | Meaning | Example |
 | --- | --- | --- |
+| --cli | Run headless | --cli |
 | -list | Print ports with VID:PID and serial number, then exit | -list |
+| -config | Use another settings file | -config D:/bench/esl.json |
 | -port | Port name to open | -port COM5 |
-| -match | Device identity to follow across reconnects (VID:PID or VID:PID:serial) | -match 303A:1001 |
+| -match | Device identity to follow (VID:PID or VID:PID:serial) | -match 303A:1001 |
 | -baud | Baud rate | -baud 921600 |
 | -framing | Data bits, parity, stop bits | -framing 8N1 |
-| -dtr-rts | hold-low, reset or driver | -dtr-rts reset |
+| -open-policy | hold-low, reset or assert-both | -open-policy reset |
+| -reconnect | Follow the device across disconnects (default true) | -reconnect=false |
+| -resume | manual, re-enumeration or probe | -resume probe |
+| -log | Write a log file (default true) | -log=false |
 | -out | Log folder | -out D:/logs |
-| -name | Filename template | -name “pump\_{date}\_{time}.log” |
+| -name | Filename template | -name flow-{date}-{time}.log |
+| -label | Value for {label} | -label pump |
+| -if-exists | suffix or append | -if-exists append |
 | -rotate | Rotate size in MB | -rotate 100 |
-| -no-reconnect | Exit on disconnect instead of waiting | -no-reconnect |
+| -rotate-daily | Also rotate at local midnight | -rotate-daily |
+| -new-file-on-reset | Start a new file on each detected reset | -new-file-on-reset |
+| -utc | UTC timestamps | -utc |
+| -keep-ansi | Keep ANSI sequences in the file | -keep-ansi |
+| -sync-ms | Sync interval in milliseconds | -sync-ms 250 |
 | -quiet | Write to the file only, nothing to the terminal | -quiet |
+| -type | auto, native or converter | -type native |
+| -reset-line | rts or dtr | -reset-line dtr |
 
-Example: `esl --cli -match 303A:1001 -baud 115200 -out D:/logs -name "flow_{date}_{time}.log"`
+Example: `esl --cli -match 303A:1001 -baud 115200 -out D:/logs -name flow-{date}-{time}.log`
 
 ## Non-functional requirements
 
-The tool must never drop received data, and it stays small and fast. The figures below are targets to measure in testing, not guarantees.
+esl accounts for every byte it reads: each one is written to the log or counted and reported as lost. The figures in the targets table are to be measured in testing, not guaranteed in advance.
+
+### Durability and data loss
+
+The promise covers bytes the operating system delivers while esl is Connected. Two kinds of loss sit outside it. Bytes the board sends while its port does not exist on the PC never arrive. Bytes the driver discards before esl reads them are also lost, and go.bug.st/serial does not report driver overruns on every platform. esl reads continuously so driver overruns do not happen in normal use.
+
+The reader feeds two independent queues and never waits on either:
+
+1. The log spool, in memory, holds lines on their way to disk. Its default limit is 64 MB, about ten minutes of continuous output at 921600 baud. If the spool fills because the disk has stalled or failed, esl drops the oldest spooled lines, counts them, and reports the count in a loss marker once writing resumes.
+2. The UI queue is bounded at 2,000 lines and sends batches to the screen 20 times a second. When it is full, lines are skipped on screen only, with a “lines not shown” notice. The file is unaffected.
+
+A disk-backed spool was considered and rejected: when the log disk fails, a spool on the same disk usually fails with it.
+
+The log writer hands lines to the operating system (write) at least every 50 ms, and asks it to commit them to the storage device (sync) every second by default. The sync interval is adjustable from 250 ms to 10 s; one second keeps wear and stalls low on the USB sticks a portable tool often runs from.
+
+| Failure | Data at risk |
+| --- | --- |
+| esl crashes or is killed | Up to 50 ms of lines, since written data survives in the operating system’s cache |
+| Power loss or operating system crash | Up to one sync interval (1 s by default), if the drive honours sync requests |
+| Disk full, folder removed, permission lost | Nothing until the spool fills; then the oldest lines, counted and reported |
+
+On any open, write, sync or rename failure the logger enters Logger error. The status bar turns red and a banner shows the operating system’s error and the number of lines held. esl retries every 2 s. When writing succeeds it writes the held lines, then a marker giving how many were held and how many, if any, were dropped. The logger never claims a complete log while it is in Logger error.
+
+### Targets
 
 | Area | Target |
 | --- | --- |
 | Throughput | Continuous 921600 baud (about 92 KB/s) for 1 hour with zero dropped bytes |
 | Screen latency | A received line appears on screen within 100 ms |
-| Reconnect time | Port reopened within 1 s of the device reappearing |
-| Crash durability | At most 250 ms of data missing from the file after a process kill or power cut; the file remains readable text |
+| Reconnect | 1 s or less from the first poll that lists the device to the port open with its mode applied |
+| Crash loss | 50 ms or less after a process kill; one sync interval or less after power loss |
 | Startup | Window usable within 1 s on a mid-range laptop |
 | Desktop binary size | Under 15 MB (estimate; record the real figure from the first release build) |
 | Headless mode | Same executable; starts without creating a window or webview |
-| Memory | Record idle and streaming figures, including the WebView2 processes; investigate anything above 200 MB |
+| Memory | Record idle and streaming figures, including the WebView2 processes and a full spool; investigate anything above 200 MB plus the spool limit |
 | Soak | 24 hours of continuous logging with periodic resets and no growth in memory |
 | Install | Portable: esl, esl.json and the logs folder sit together and need no admin rights; an installer is optional |
 
-### Data priority rule
-
-The file always wins over the screen. The reader passes every line to the log writer, which buffers in memory and flushes on schedule; it never waits on the UI. Lines go to the UI through a non-blocking queue batched at 20 updates per second. If the UI falls behind, the tool skips screen lines and shows a “N lines not shown” notice. The file still receives every line.
-
 ## Testing and acceptance criteria
 
-v1 ships when every acceptance check below passes on Windows with real boards. Unit tests cover the core package without a window or hardware.
+v1 ships when every acceptance check below passes on Windows with real boards. Unit tests cover the core package without a window or hardware; hardware tests cover what virtual ports cannot.
 
 ### Unit tests
 
-The core package has table-driven tests for the line assembler (CRLF, lone CR, lines split across reads, the 250 ms partial flush, invalid UTF-8, ANSI stripping). It also covers the filename template, the reset banner parser, rotation, and the never-overwrite suffix rule. The reconnect state machine is tested against a fake port and a fake enumerator that can vanish and reappear on cue.
+The core package takes an injected clock, so every test is repeatable. Table-driven tests cover:
+
+- The line assembler: CRLF, a lone CR, CR as the last byte of a read, lines split across reads, the 250 ms partial flush, the 4096-byte split, ANSI sequences split across reads, UTF-8 characters split across reads, and every invalid UTF-8 case listed in Line assembly.
+- The naming algorithm: every token, path separators and .. in the template, reserved Windows names, the 120-character limit, the if-exists suffixes, part numbering, and size and midnight rotation falling due together.
+- File boundary operations, checked against a fake file system that can fail on open, write, sync or rename.
+- Reset banners captured from each supported family, plus false positives.
+- Device identity matching, including a missing serial number and two matching ports.
+- The connection state machine, driven by a fake port and a fake enumerator that can vanish, reappear, report busy or return errors on cue.
+- Settings: version migration, unknown and missing keys, corrupt files, and the lock file.
 
 ### Integration tests
 
-Virtual serial pairs stand in for hardware: socat pseudo-terminals on Linux and com0com on Windows. A small Go test program writes known sequences at 921600 baud, and the test compares the log against them byte for byte.
+Virtual serial pairs (socat pseudo-terminals on Linux, com0com on Windows) carry generated data at 921600 baud. The test parses each log back into bytes by taking the | and + lines, removing timestamps and prefixes, and reversing the escapes; the result must equal the bytes sent, exactly. Fixtures include partial lines, CR splits, invalid UTF-8 and backslashes. Virtual pairs cannot model USB identity, COM renumbering or re-enumeration, so those are covered on hardware.
 
-### Test boards
+### Hardware matrix
 
-At least three boards, one per reset behaviour: an ESP32 DevKit with a CP2102 bridge, a board with a CH340 bridge, and an ESP32-C3, C6 or S3 on its native USB port.
+| Board or adapter | Why it is in the matrix |
+| --- | --- |
+| ESP32 DevKit with CP2102 | Classic auto-reset circuit; adapter reports a serial number |
+| ESP32 board with CH340 | Adapter often reports no serial number; two identical boards test Ambiguous |
+| ESP32-C3, C6 or S3 on native USB | Port disappears on reset; reset handled in the USB peripheral |
+| Two identical boards with serial numbers | Correct board followed after both are replugged |
+| Board with an FTDI FT232R or FT231X | Third converter family; FTDI drivers handle DTR and RTS timing differently |
+| Board with a CP2104 or CH9102 | Common on newer DevKits; checks the converter VID classification |
+| ESP32-S2 or S3 with a TinyUSB CDC console | Native USB OTG; checks reconnect when download mode changes the PID |
+| Arduino Uno style board (DTR reset) | Checks the DTR reset line setting and that Hold low avoids a reset on open |
 
-### Acceptance checks
+Each board is checked against every row of the DTR and RTS table, and the results are recorded.
 
-- [ ] Connecting with the Hold low policy does not reset a CP2102 or CH340 board.
+### Acceptance checks: normal operation
+
+- [ ] Connecting with Hold low does not reset a CP2102 or CH340 board.
 - [ ] Pressing EN 20 times during a 115200 stream gives 20 reset markers and no missing lines between them.
 - [ ] A native USB board calling esp\_restart() every 10 s for 1 hour is followed with no user action.
-- [ ] Unplugging and replugging the cable reconnects within 1 s, including when Windows assigns a new COM number.
-- [ ] Release, then an upload from the Arduino IDE or esptool, then auto resume captures the first boot banner after the upload.
-- [ ] A 1-hour run at 921600 baud logs a byte count that matches the device’s own counter.
-- [ ] Killing the process mid-stream leaves a readable file with at most 250 ms missing.
-- [ ] Renaming and starting a new file mid-session loses no lines across the boundary.
+- [ ] On Windows, moving a board to another USB socket so it gets a new COM number reconnects within the reconnect target.
+- [ ] Release, an upload from the Arduino IDE or esptool, then the Re-enumeration trigger captures the first boot banner after the upload on a native USB board.
+- [ ] A 1-hour run at 921600 baud parses back to exactly the bytes sent.
+- [ ] Rename, New file and size rotation during a fast stream lose no bytes across the boundary.
 - [ ] The 24-hour soak test shows no memory growth.
+
+### Acceptance checks: failure modes
+
+- [ ] Disk fills during a run: Logger error shows within 2 s; after space is freed, the held lines are written with a marker, and nothing is lost if the spool did not fill.
+- [ ] Log folder not writable at start: the desktop app shows the error and the fallback location; esl --cli exits with code 3.
+- [ ] Another program holds the port: Port busy shows, and esl connects within 1 s of the port being freed.
+- [ ] esl.json is corrupt: esl starts with defaults, keeps the .bad copy and shows a banner.
+- [ ] Rename to an existing or invalid name is rejected before the file closes, and logging continues.
+- [ ] An invalid custom baud rate leaves the port open at the previous rate with the error shown.
+- [ ] Two CH340 boards with no serial number lead to Ambiguous, never a silent choice.
+- [ ] A process kill loses 50 ms or less; a hard power-off of the PC loses one sync interval or less.
 
 ## Roadmap for later versions
 
@@ -375,6 +543,7 @@ Later versions build on the same core package, so v1 must keep the reader, logge
 - Device output is text (ASCII or UTF-8) with LF or CRLF line endings.
 - One board per session in v1.
 - Timestamps use the PC’s local clock; the board’s own uptime stamps, such as ESP-IDF’s I (312), stay in the text untouched.
+- ESP32-S2 and S3 boards using a TinyUSB CDC console may enumerate with a different PID in download mode than in their application. esl reconnects when the application’s identity returns; this is to be confirmed on hardware.
 
 ### Decisions
 
