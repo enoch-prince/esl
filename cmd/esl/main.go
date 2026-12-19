@@ -205,7 +205,7 @@ func run() int {
 			if settings.Reconnect.Enabled {
 				_ = port.Close()
 				port = nil
-				for port == nil {
+				for {
 					select {
 					case <-done:
 						return 0
