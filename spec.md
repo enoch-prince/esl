@@ -138,7 +138,7 @@ On the first successful connect esl records the device identity: USB VID, PID, U
 ### Reconnect rules
 
 1. A read that returns an error ends Connected. esl writes a disconnect marker, closes the port and enters Waiting for device.
-2. A read that returns zero bytes with no error is a normal timeout, not a disconnect. The read timeout is 100 ms so the reader notices stop requests promptly.
+2. A read that returns zero bytes with no error is a normal timeout, not a disconnect. The read timeout is fixed at 100 ms, not configurable, so the reader notices stop requests promptly.
 3. While waiting, esl polls the enumerator every 250 ms. Polling never opens a port.
 4. An open that fails because another program holds the port enters Port busy and retries every second. Any other open error is shown with the operating system’s message and also retried every second.
 5. Waiting has no timeout. The user can cancel at any time with Disconnect.
@@ -186,21 +186,21 @@ All requirements below are in v1 unless marked otherwise. IDs are for referencin
 | PC-2 | Baud rate from a preset list (300 to 2000000) or a custom whole number from 50 to 4000000. Default 115200. A value the driver rejects follows the SetMode failure rule. |
 | PC-3 | Data bits (5 to 8), parity (none, even, odd, mark, space) and stop bits (1, 1.5, 2) in an advanced panel. Default 8N1. |
 | PC-4 | One Connect and Disconnect toggle. |
-| PC-5 | Auto reconnect on by default, with a toggle to turn it off. |
+| PC-5 | Auto reconnect on by default, with a toggle to turn it off. When it is off, a read error writes a disconnect marker, closes the port and returns to Idle; logging stays on. |
 | PC-6 | Baud and framing changes apply live while connected, with the failure rule in Live settings changes. |
 | PC-7 | Open policy for DTR and RTS: Hold low (default), Reset on connect, or Assert both. |
 | PC-8 | Manual DTR and RTS toggles that show and set each line’s current state. They start in the state the open policy sets. |
 | PC-9 | Reset and Boot buttons using the sequences in the DTR and RTS table, restoring the toggle state afterwards. |
 | PC-10 | Release for flashing, with the resume triggers in Release for flashing. |
 | PC-11 | When the state is Ambiguous, a picker lists the matching ports and connects to the one chosen. |
-| PC-12 | Connection type (native USB, converter or other) classified from the VID, shown in the port list and status bar, with a manual override. It sets the default resume trigger. |
+| PC-12 | Connection type (native USB, converter or other) classified from the VID, shown in the port list and status bar, with a manual override that is saved with the device identity. The override never changes how the device is matched. It sets the default resume trigger. |
 | PC-13 | Reset line setting: RTS (default) or DTR. With DTR, the Reset button pulses DTR for 100 ms and the Boot button is disabled. |
 
 ### Logging
 
 | ID | Requirement |
 | --- | --- |
-| LG-1 | Logging is a separate toggle from the connection, on by default. Turning it on opens a new file from the template (the if-exists rule applies). Turning it off writes every line already received, adds a logging-stopped marker and closes the file. Markers are logged even while disconnected. |
+| LG-1 | Logging is a separate toggle from the connection, on by default. Turning it on opens a new file from the template (the if-exists rule applies). Turning it off flushes the assembler’s pending partial line, writes every spooled line, adds a logging-stopped marker with the counters and closes the file. Bytes still inside the operating system’s driver have not been received yet and are not included. Markers are logged even while disconnected. |
 | LG-2 | Folder picker (default: a logs folder beside the executable) and a filename template field with a live preview of the resulting name. |
 | LG-3 | Rename the current file. The new name is checked before anything closes; an invalid or existing name is rejected and logging continues unchanged. A valid rename is a file boundary operation. |
 | LG-4 | New file without disconnecting, from the template or a name typed in at that moment. It is a file boundary operation. |
@@ -211,7 +211,7 @@ All requirements below are in v1 unless marked otherwise. IDs are for referencin
 | LG-9 | Markers for connect, disconnect, reconnect, release, resume, settings change, detected reset, file boundaries, logger errors and data loss. |
 | LG-10 | Insert note: the user types a note and it is written as a marker line. |
 | LG-11 | Logger error state on any open, write, sync or rename failure, as in Durability and data loss. |
-| LG-12 | Option to also save the raw bytes to a .bin file beside the log. Target v1.1. |
+| LG-12 | Raw capture, off by default: every received byte, unchanged, is also written to a .bin file with the same base name and the same file boundaries as the text log. It is the only byte-exact record; the text log normalises line endings. |
 
 ### Display
 
@@ -241,7 +241,7 @@ All requirements below are in v1 unless marked otherwise. IDs are for referencin
 | ID | Requirement |
 | --- | --- |
 | RD-1 | A received line is a reset banner when it starts with rst:0x followed by hex digits and is at most 120 characters long. Text elsewhere in a line never counts. |
-| RD-2 | The reset reason is the text inside the first parentheses after the code, for example SW\_CPU\_RESET. With no parentheses the reason is “code 0x” plus the digits. esl writes a reset marker with the reason. |
+| RD-2 | The reset reason is the text inside the first parentheses after the code, for example SW\_CPU\_RESET, and must be 1 to 40 characters of capital letters, digits and underscores; anything else counts as no reason. With no parentheses the reason is “code 0x” plus the digits. esl writes a reset marker with the reason. |
 | RD-3 | Count resets per session and show the count in the status bar. |
 | RD-4 | Optional setting: start a new log file on every detected reset. Off by default. |
 | RD-5 | Unit tests use banners captured from each supported family (ESP32, S2, S3, C3, C6), including false-positive cases such as an application printing rst: mid-line. |
@@ -253,10 +253,10 @@ All requirements below are in v1 unless marked otherwise. IDs are for referencin
 | ST-1 | Remember the last device identity, serial settings, DTR and RTS policy, resume trigger, log folder, filename template, highlight rules and window size. |
 | ST-2 | esl.json carries a version number. On load esl validates it: unknown keys are ignored, missing keys take defaults, and older versions are migrated forward in code. |
 | ST-3 | Writes are atomic: write esl.json.tmp, sync it, then rename it over esl.json. |
-| ST-4 | A file that fails to parse or validate is renamed to esl.json.bad with a timestamp, defaults are loaded, and a banner says so. |
-| ST-5 | One instance per settings file, enforced with a lock file (esl.lock). A second instance runs with the settings read-only, never saves, and shows a notice. |
+| ST-4 | A file that fails to parse is renamed to esl.json.bad with a timestamp, defaults are loaded, and a banner says so. |
+| ST-5 | One instance per settings file, enforced by an operating system lock on esl.lock (LockFileEx on Windows, flock on macOS and Linux). The operating system releases the lock when the process exits or crashes, so a stale lock cannot occur; the file holds the owner’s process ID for the notice only. A second instance runs with the settings read-only, never saves, and shows a notice. -list takes no lock. |
 | ST-6 | Precedence: command-line flags, then esl.json, then built-in defaults. A --cli run never writes esl.json. |
-| ST-7 | esl --cli runs until Ctrl+C, then writes every line already received, closes the file and exits. Exit codes: 0 after a normal stop, 1 for invalid flags or settings, 3 when the log folder cannot be written at start. |
+| ST-7 | esl --cli runs until Ctrl+C, then flushes the pending partial line, writes every spooled line it can, closes the file, prints the counters and exits. Exit codes: 0 for a normal stop with nothing dropped; 1 for invalid flags or settings; 3 when the log folder cannot be written at start; 4 for a normal stop after esl dropped data or while the logger was in Logger error. |
 
 ## User interface layout
 
@@ -274,7 +274,7 @@ The console renders only the rows in view (virtual scrolling), so a 20,000-line 
 
 ## Log file format and naming
 
-Log files are UTF-8 text, one received line per file line, each with a host timestamp and a one-character kind prefix. The rules below are exact so another program can parse a log back into the bytes the board sent.
+Log files are UTF-8 text, one received line per file line, each with a host timestamp and a one-character kind prefix. The rules below are exact so another program can read a log back into the text the board sent.
 
 ### File header
 
@@ -315,14 +315,18 @@ The assembler keeps its state across reads, so a line, a CRLF pair, an escape se
 
 1. LF ends a line.
 2. CR followed by LF ends a line and the CR is dropped. After a CR the assembler waits for the next byte: if it is LF the pair is one ending; any other byte means the CR ended the line on its own; if no byte arrives within 250 ms, the CR ends the line.
-3. Partial flush: when 250 ms pass with no new byte and a line has started, the pending bytes are written as a | line. Bytes that later complete it are written as a + line.
-4. A line longer than 4096 bytes is split at that length and continues as a + line.
-5. Each line’s timestamp is the arrival time of its first byte.
-6. ANSI handling for the file (on by default): CSI sequences (ESC \[ through a final byte from 0x40 to 0x7E) and OSC sequences (ESC \] through BEL or ESC \\) are removed. A sequence still unfinished after 64 bytes is abandoned and its bytes are escaped as below. The screen keeps the sequences and renders their colours.
-7. UTF-8 is decoded by a streaming decoder that carries up to three bytes of an unfinished character into the next read. Every byte that is not part of a valid character (a stray continuation byte, an overlong form, a surrogate, a value above U+10FFFF, or a character cut off by the end of a line) is written as \\xNN with uppercase hex, one escape per byte.
+3. Partial flush: when 250 ms pass with no new byte and a line has started, the pending bytes are written as a | line and the line stays open. Bytes that arrive later are written as + lines until a line ending arrives.
+4. Long lines: when a line reaches 4096 bytes it is split at the last complete UTF-8 character at or before that length, and continues as a + line. A split never falls inside a pending ANSI sequence; those bytes wait until the sequence resolves.
+5. Each | or + line is timestamped with the arrival time of its first byte.
+6. ANSI handling for the file (on by default): CSI sequences (ESC \[ through a final byte from 0x40 to 0x7E) and OSC sequences (ESC \] through BEL or ESC \\) are removed. The parser keeps its state across reads, splits and file boundaries. Stripped bytes go to no file. A sequence still unfinished after 64 bytes is abandoned and its bytes are escaped into whichever file is open at that moment. The screen keeps the sequences and renders their colours.
+7. UTF-8 is decoded by a streaming decoder that carries up to three bytes of an unfinished character across reads, partial flushes, splits and file boundaries. Only a real line ending (LF, CR, or the CR timeout) cuts an unfinished character off, and its bytes are then escaped. Every byte that is not part of a valid character (a stray continuation byte, an overlong form, a surrogate, or a value above U+10FFFF) is written as \\xNN with uppercase hex, one escape per byte.
 8. Control bytes other than TAB that remain after ANSI handling (0x00 to 0x1F and 0x7F) are written as \\xNN.
 9. A backslash in received text is written as \\\\, so escapes in the file are never ambiguous.
-10. The closing marker of each file states how many bytes were escaped.
+10. The closing marker of each file carries the counters.
+
+### Reading the log back
+
+A | line starts a new logical line, and each + line appends to the line before it with nothing in between. Reversing the \\xNN and \\\\ escapes gives the original bytes of each line. The end of each logical line stands for one line ending, but the text log does not record which kind (LF, CRLF or lone CR), and it omits stripped ANSI bytes. The text log therefore reproduces the received text with line endings normalised; the raw capture file (LG-12) is the only byte-exact record.
 
 ### File boundaries
 
@@ -336,6 +340,15 @@ Rename, new file and rotation are file boundary operations. All of them run insi
 6. If any step fails, the logger enters Logger error with the incoming lines held in the spool, and the old file is left in place.
 
 The reader never waits for the writer, so no byte is read late or dropped while a boundary is in progress.
+
+### Boundary failures
+
+The assembler sits upstream of the spool and is unaffected by a failure; data keeps arriving and waits in the spool.
+
+- Failure before the old file is closed (writing the closing marker or syncing): esl closes the old file as far as it can, the logger enters Logger error, and the request stays at the head of the spool. It is retried from step 3 every 2 s, with later lines waiting behind it.
+- Failure to rename after the old file is closed: esl reopens the old file under its old name in append mode, writes a marker giving the reason, tells the user, and carries on. A failed rename is not retried.
+- Failure to open the new file (New file or rotation): the logger enters Logger error and retries the open every 2 s. On recovery the waiting lines go to the new file.
+- Later boundary requests wait behind a pending one, in order. A second New file request while one is pending merges into it.
 
 ### Filename template
 
@@ -353,15 +366,19 @@ The default template is `{label}_{date}_{time}.log`, where label defaults to esp
 
 ### Naming algorithm
 
-1. Expand the template into a single file name. Path separators (/ and \\), the characters : \* ? “ < > | and control characters become an underscore, so the result can never leave the chosen folder. Trailing dots and spaces are removed, and the name is normalised to Unicode NFC.
-2. A name that matches a reserved Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), with or without an extension, gets a leading underscore. An empty result becomes esl.log.
-3. Names longer than 120 characters are cut before the extension.
-4. If-exists rule: in suffix mode (default), esl uses the first free name of name.log, name\_1.log, name\_2.log and so on. In append mode it appends to the existing file after a new header. Neither mode overwrites.
-5. Size rotation keeps the base name and adds \_part2, \_part3 and so on, then applies the if-exists rule to the result.
-6. Midnight rotation expands the template again (so {date} changes) and restarts the part count.
-7. When size and midnight rotation fall due together, esl rotates once and names both reasons in the marker.
-8. A user rename sets a new base name and restarts the part count.
-9. {n} starts at 1 when esl starts and goes up by one for each new file from New file, logging turned on, or a reset-triggered file. Rotation and rename do not change it.
+1. Expand the template.
+2. Normalise to Unicode NFC.
+3. Replace path separators (/ and \\), the characters : \* ? “ < > | and control characters with an underscore, so the result can never leave the chosen folder.
+4. Remove trailing dots and spaces.
+5. Extension: if the name does not end in .log or .txt, add .log. The base is the name without that extension.
+6. A base that matches a reserved Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), in any letter case, gets a leading underscore. An empty base becomes esl.
+7. Cut the base to 120 characters.
+8. If-exists rule: in suffix mode (default), use the first free name of base.log, base\_1.log, base\_2.log and so on. In append mode, append to the existing file after a new header. Neither mode overwrites. Existence is checked through the file system itself, so its own rules on letter case and Unicode forms decide what counts as the same name.
+9. Size rotation adds \_part2, \_part3 and so on to the current base, then applies step 8.
+10. Midnight rotation expands the template again (so {date} changes) and restarts the part count.
+11. When size and midnight rotation fall due together, esl rotates once and names both reasons in the marker.
+12. A user rename sets a new base through steps 2 to 8 and restarts the part count.
+13. {n} starts at 1 when esl starts and goes up by one for each new file from New file, logging turned on, or a reset-triggered file. Rotation and rename do not change it.
 
 ## Configuration and command-line flags
 
@@ -384,14 +401,37 @@ When esl uses the fallback it says so in the status bar. Loading, validation, at
   "version": 1,
   "device": { "port": "COM5", "vid": "303A", "pid": "1001", "serial": "48:CA:43:xx:xx:xx" },
   "serial": { "baud": 115200, "dataBits": 8, "parity": "none", "stopBits": 1, "openPolicy": "hold-low", "resetLine": "rts", "type": "auto" },
-  "reconnect": { "enabled": true, "pollMs": 250, "resume": "re-enumeration", "probeGraceSec": 15 },
+  "reconnect": { "enabled": true, "pollMs": 250, "resume": "auto", "probeGraceSec": 15 },
   "log": { "enabled": true, "folder": "logs", "template": "{label}_{date}_{time}.log", "label": "esp32",
            "ifExists": "suffix", "rotateMB": 50, "rotateDaily": false, "newFileOnReset": false,
-           "stripAnsi": true, "utc": false, "syncMs": 1000, "spoolMB": 64 },
+           "stripAnsi": true, "utc": false, "syncMs": 1000, "spoolMB": 64, "raw": false },
   "display": { "scrollback": 20000, "showTimestamps": true, "highlights": [ { "match": "^E \\(", "color": "red" } ] },
   "send": { "lineEnding": "crlf", "history": [] }
 }
 ```
+
+### Allowed values
+
+| Key | Allowed | Default |
+| --- | --- | --- |
+| serial.baud | 50 to 4000000 | 115200 |
+| serial.dataBits | 5 to 8 | 8 |
+| serial.parity | none, even, odd, mark, space | none |
+| serial.stopBits | 1, 1.5, 2 | 1 |
+| serial.openPolicy | hold-low, reset, assert-both | hold-low |
+| serial.resetLine | rts, dtr | rts |
+| serial.type | auto, native, converter, other | auto |
+| reconnect.pollMs | 100 to 2000 | 250 |
+| reconnect.resume | auto, manual, re-enumeration, probe | auto (by connection type) |
+| reconnect.probeGraceSec | 5 to 300 | 15 |
+| log.ifExists | suffix, append | suffix |
+| log.rotateMB | 1 to 4096 | 50 |
+| log.syncMs | 250 to 10000 | 1000 |
+| log.spoolMB | 8 to 1024 | 64 |
+| display.scrollback | 1000 to 200000 | 20000 |
+| send.lineEnding | none, lf, cr, crlf | crlf |
+
+A value outside its range is replaced by its default, with a notice naming the key; the rest of the file still loads. Only a file that fails to parse is set aside under ST-4.
 
 ### Command-line flags
 
@@ -423,33 +463,58 @@ Headless mode starts with --cli. Every serial, reconnect and log setting has a f
 | -quiet | Write to the file only, nothing to the terminal | -quiet |
 | -type | auto, native or converter | -type native |
 | -reset-line | rts or dtr | -reset-line dtr |
+| -spool-mb | Spool limit in MB (8 to 1024) | -spool-mb 256 |
+| -raw | Also write the raw .bin capture | -raw |
 
 Example: `esl --cli -match 303A:1001 -baud 115200 -out D:/logs -name flow-{date}-{time}.log`
 
 ## Non-functional requirements
 
-esl accounts for every byte it reads: each one is written to the log or counted and reported as lost. The figures in the targets table are to be measured in testing, not guaranteed in advance.
+esl accounts for every byte it reads: each one reaches the log or is counted as dropped and reported. The figures in the targets table are measured in testing, not guaranteed in advance.
 
-### Durability and data loss
+### Scope of the guarantee
 
-The promise covers bytes the operating system delivers while esl is Connected. Two kinds of loss sit outside it. Bytes the board sends while its port does not exist on the PC never arrive. Bytes the driver discards before esl reads them are also lost, and go.bug.st/serial does not report driver overruns on every platform. esl reads continuously so driver overruns do not happen in normal use.
+The guarantee covers bytes the operating system delivers to esl while it is Connected. Two kinds of loss sit outside it. Bytes the board sends while its port does not exist on the PC never arrive. Bytes the driver discards before esl reads them cannot be counted, because go.bug.st/serial does not expose driver overrun counts; esl reads continuously so this does not happen in normal use. Every loss figure esl shows or logs is therefore loss inside esl, and is labelled “dropped by esl”.
 
-The reader feeds two independent queues and never waits on either:
+### The spool
 
-1. The log spool, in memory, holds lines on their way to disk. Its default limit is 64 MB, about ten minutes of continuous output at 921600 baud. If the spool fills because the disk has stalled or failed, esl drops the oldest spooled lines, counts them, and reports the count in a loss marker once writing resumes.
-2. The UI queue is bounded at 2,000 lines and sends batches to the screen 20 times a second. When it is full, lines are skipped on screen only, with a “lines not shown” notice. The file is unaffected.
+The spool is the single queue between the line assembler and the log writer. It holds assembled lines, markers and file boundary requests in arrival order; the held lines a banner reports are the lines in the spool. Its limit is counted in raw received bytes, before escaping: 64 MB by default (about ten minutes at 921600 baud), adjustable from 8 to 1024 MB with spoolMB or -spool-mb. When a new line would pass the limit, esl drops the oldest data lines, never markers or boundary requests, adds them to the dropped counters, and writes a loss marker ahead of the next line that reaches the file.
+
+The UI queue is separate and bounded at 2,000 lines, sent to the screen in batches 20 times a second. When it is full, lines are skipped on screen only, with a “lines not shown” notice.
 
 A disk-backed spool was considered and rejected: when the log disk fails, a spool on the same disk usually fails with it.
 
-The log writer hands lines to the operating system (write) at least every 50 ms, and asks it to commit them to the storage device (sync) every second by default. The sync interval is adjustable from 250 ms to 10 s; one second keeps wear and stalls low on the USB sticks a portable tool often runs from.
+### Counters
 
-| Failure | Data at risk |
+| Counter | Counts |
 | --- | --- |
-| esl crashes or is killed | Up to 50 ms of lines, since written data survives in the operating system’s cache |
-| Power loss or operating system crash | Up to one sync interval (1 s by default), if the drive honours sync requests |
-| Disk full, folder removed, permission lost | Nothing until the spool fills; then the oldest lines, counted and reported |
+| bytesRead | Raw bytes returned by the port |
+| bytesLogged | Raw bytes whose line was written to the operating system, including line endings and stripped ANSI bytes |
+| bytesDropped | Raw bytes of lines dropped from the spool |
+| bytesInFlight | Raw bytes still in the assembler or the spool |
+| bytesEscaped | Raw bytes written as \\xNN escapes |
+| bytesStripped | Raw bytes removed as ANSI sequences |
+| linesRead, linesLogged, linesDropped | The same, counted in lines |
 
-On any open, write, sync or rename failure the logger enters Logger error. The status bar turns red and a banner shows the operating system’s error and the number of lines held. esl retries every 2 s. When writing succeeds it writes the held lines, then a marker giving how many were held and how many, if any, were dropped. The logger never claims a complete log while it is in Logger error.
+The invariant bytesRead = bytesLogged + bytesDropped + bytesInFlight holds at all times and is checked in tests. The counters appear in the status bar tooltip, in each file’s closing marker, and in the --cli summary on exit.
+
+### Writing and syncing
+
+The log writer hands lines to the operating system (write) at least every 50 ms. A short write counts as a write failure; the unwritten remainder stays in the spool. It asks the operating system to commit the file to the drive (sync) every second by default, adjustable from 250 ms to 10 s; one second keeps wear and stalls low on the USB sticks a portable tool often runs from.
+
+A failed sync is treated as possible data loss. esl closes the file, reopens it in append mode, writes a marker saying lines after the last successful sync (named by its time) may be missing from disk, and carries on. It never retries a sync on the same file handle, because on some systems a repeated sync after a failure reports success without writing the data.
+
+### Exposure by failure
+
+| Failure | What can be missing from disk |
+| --- | --- |
+| esl crashes or is killed | Lines not yet written: the assembler’s pending partial line (up to 250 ms of bytes) and the spool’s unwritten tail (up to 50 ms). Written lines survive in the operating system’s cache |
+| Power loss or operating system crash | Everything since the last successful sync, plus the above, and only if the file system and drive honour sync requests. Removable drives and FAT or exFAT volumes may not, so this is measured per medium |
+| Disk full, folder removed, permission lost | Nothing until the spool fills; then the oldest data lines, counted |
+
+### Logger error
+
+On any open, write, sync or rename failure the logger enters Logger error. The error is reported at once outside the file, since the file may be what is failing: a red status bar and banner in the desktop app, standard error in --cli mode. The error marker in the file is written only after recovery, with the start and end times. esl retries every 2 s; on recovery it writes the held lines, then a marker with the held and dropped counts. The logger never claims a complete log while it is in Logger error.
 
 ### Targets
 
@@ -458,7 +523,7 @@ On any open, write, sync or rename failure the logger enters Logger error. The s
 | Throughput | Continuous 921600 baud (about 92 KB/s) for 1 hour with zero dropped bytes |
 | Screen latency | A received line appears on screen within 100 ms |
 | Reconnect | 1 s or less from the first poll that lists the device to the port open with its mode applied |
-| Crash loss | 50 ms or less after a process kill; one sync interval or less after power loss |
+| Crash loss | Measured for each row of Exposure by failure: process kill, power loss with an internal SSD, power loss with a USB stick |
 | Startup | Window usable within 1 s on a mid-range laptop |
 | Desktop binary size | Under 15 MB (estimate; record the real figure from the first release build) |
 | Headless mode | Same executable; starts without creating a window or webview |
@@ -474,7 +539,7 @@ v1 ships when every acceptance check below passes on Windows with real boards. U
 
 The core package takes an injected clock, so every test is repeatable. Table-driven tests cover:
 
-- The line assembler: CRLF, a lone CR, CR as the last byte of a read, lines split across reads, the 250 ms partial flush, the 4096-byte split, ANSI sequences split across reads, UTF-8 characters split across reads, and every invalid UTF-8 case listed in Line assembly.
+- The line assembler: CRLF, a lone CR, CR as the last byte of a read, lines split across reads, the 250 ms partial flush, the 4096-byte split falling inside a UTF-8 character or an ANSI sequence, ANSI sequences split across reads, UTF-8 characters split across reads, and every invalid UTF-8 case listed in Line assembly, with the counter invariant checked after every case.
 - The naming algorithm: every token, path separators and .. in the template, reserved Windows names, the 120-character limit, the if-exists suffixes, part numbering, and size and midnight rotation falling due together.
 - File boundary operations, checked against a fake file system that can fail on open, write, sync or rename.
 - Reset banners captured from each supported family, plus false positives.
@@ -484,7 +549,7 @@ The core package takes an injected clock, so every test is repeatable. Table-dri
 
 ### Integration tests
 
-Virtual serial pairs (socat pseudo-terminals on Linux, com0com on Windows) carry generated data at 921600 baud. The test parses each log back into bytes by taking the | and + lines, removing timestamps and prefixes, and reversing the escapes; the result must equal the bytes sent, exactly. Fixtures include partial lines, CR splits, invalid UTF-8 and backslashes. Virtual pairs cannot model USB identity, COM renumbering or re-enumeration, so those are covered on hardware.
+Virtual serial pairs (socat pseudo-terminals on Linux, com0com on Windows) carry generated data at 921600 baud with raw capture on. The .bin file must equal the bytes sent, exactly. The text log, read back with the rules in Reading the log back, must equal the sent text with line endings normalised to LF. Fixtures include partial lines, a CR at a read boundary, multibyte characters and ANSI sequences at the 4096-byte split and across file boundaries, invalid UTF-8 and backslashes. Virtual pairs cannot model USB identity, COM renumbering or re-enumeration, so those are covered on hardware.
 
 ### Hardware matrix
 
@@ -514,14 +579,17 @@ Each board is checked against every row of the DTR and RTS table, and the result
 
 ### Acceptance checks: failure modes
 
-- [ ] Disk fills during a run: Logger error shows within 2 s; after space is freed, the held lines are written with a marker, and nothing is lost if the spool did not fill.
+- [ ] Disk fills during a run: Logger error shows within 2 s; after space is freed, the held lines are written with a marker, and nothing is dropped if the spool did not fill.
+- [ ] The disk stalls long enough to overflow a small spool (8 MB): the dropped counters match the bytes and lines removed exactly, the loss marker appears once writing resumes, and the counter invariant holds.
+- [ ] A USB stick holding the log is pulled mid-run and put back: Logger error shows, the file is reopened in append mode after recovery, and the sync-failure marker is present.
 - [ ] Log folder not writable at start: the desktop app shows the error and the fallback location; esl --cli exits with code 3.
+- [ ] esl --cli stopped after a spool overflow exits with code 4 and prints the counters.
 - [ ] Another program holds the port: Port busy shows, and esl connects within 1 s of the port being freed.
-- [ ] esl.json is corrupt: esl starts with defaults, keeps the .bad copy and shows a banner.
+- [ ] esl.json is corrupt: esl starts with defaults, keeps the .bad copy and shows a banner. An out-of-range value alone resets only that key.
 - [ ] Rename to an existing or invalid name is rejected before the file closes, and logging continues.
 - [ ] An invalid custom baud rate leaves the port open at the previous rate with the error shown.
 - [ ] Two CH340 boards with no serial number lead to Ambiguous, never a silent choice.
-- [ ] A process kill loses 50 ms or less; a hard power-off of the PC loses one sync interval or less.
+- [ ] Killing esl during a stream, then a hard power-off of the PC, each leave a readable file; the missing data is measured and recorded against Exposure by failure.
 
 ## Roadmap for later versions
 
@@ -529,7 +597,7 @@ Later versions build on the same core package, so v1 must keep the reader, logge
 
 | Version | Additions |
 | --- | --- |
-| v1.1 | Raw .bin capture beside the log (LG-11); ESP32 crash backtrace decoding through addr2line with a user-supplied ELF file; extraction of key=value or CSV lines into a separate .csv file |
+| v1.1 | ESP32 crash backtrace decoding through addr2line with a user-supplied ELF file; extraction of key=value or CSV lines into a separate .csv file |
 | v1.2 | Simple live plot of numeric fields; trigger rules (a regex match starts a new file, plays a sound or runs a command) |
 | v2 | Several ports at once, each with its own reader, log file and console pane; system tray mode for background logging (Wails v3 supports tray icons) |
 | v3 | Network serial (an RFC 2217 or plain TCP bridge) and a read-only browser view of a live session from another machine |
