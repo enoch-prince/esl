@@ -256,7 +256,7 @@ All requirements below are in v1 unless marked otherwise. IDs are for referencin
 | ST-4 | A file that fails to parse is renamed to esl.json.bad with a timestamp, defaults are loaded, and a banner says so. |
 | ST-5 | One instance per settings file, enforced by an operating system lock on esl.lock (LockFileEx on Windows, flock on macOS and Linux). The operating system releases the lock when the process exits or crashes, so a stale lock cannot occur; the file holds the owner’s process ID for the notice only. A second instance runs with the settings read-only, never saves, and shows a notice. -list takes no lock. |
 | ST-6 | Precedence: command-line flags, then esl.json, then built-in defaults. A --cli run never writes esl.json. |
-| ST-7 | esl --cli runs until Ctrl+C, then flushes the pending partial line, writes every spooled line it can, closes the file, prints the counters and exits. Exactly one exit code applies. Codes 1 (invalid flags or settings) and 3 (log folder cannot be written) are decided before the port opens, so neither can coincide with data loss. After a run, the code is 4 if esl dropped data or the logger was in Logger error at any point, and 0 otherwise. |
+| ST-7 | esl --cli runs until Ctrl+C, then flushes the pending partial line, writes every spooled line it can, closes the file, prints the counters and exits. Exactly one exit code applies, checked in this order: 1 if flags or settings are invalid (checked first, before anything else); 3 if the log folder cannot be written (checked next). Both are decided before the port opens, so neither can coincide with data loss. After a run, the code is 4 if esl dropped data or the logger was in Logger error at any point, and 0 otherwise. |
 
 ## User interface layout
 
@@ -334,8 +334,8 @@ A | line starts a new logical line, and each + line appends to the line before i
 With raw capture on (LG-12 or -raw), esl writes every received byte, unchanged and in order, to a .bin file paired with the text log.
 
 - Content: only bytes received from the port. No header, markers, timestamps or sent lines are added; ANSI sequences and line endings are kept. Joining a session’s .bin files in order gives the received stream exactly, less any bytes the loss markers report as dropped.
-- Naming: the same base and suffix as its text file, with .bin in place of .log or .txt. The pair is named together (naming step 8), and append mode appends to both.
-- Finding events: the text header names its .bin file, and every marker in the text log carries raw@N, the byte offset in the .bin file at that moment.
+- Naming: the same base and suffix as its text file, with .bin in place of .log or .txt. The pair is named together (naming step 8).
+- Finding events: while raw capture is on, the text header names its .bin file and every marker in the text log carries raw@N. N is the absolute byte offset from the start of the current .bin file, that is, its size at that moment; in append mode N starts at the existing file’s size. With raw capture off, markers carry no raw@N.
 - One stream, shared fate: both files are written from the same spool entries and share boundaries, syncs and errors. A failure on either file pauses both, so they never drift apart, and raw capture never stops silently.
 - Turning raw capture on or off is a file boundary operation, so each text file has one .bin partner for its whole length or none. Turning it off is allowed during Logger error, and lets the text log recover on its own when only the .bin file is failing.
 
@@ -345,7 +345,7 @@ Rename, new file and rotation are file boundary operations. All of them run insi
 
 1. The request enters the writer’s queue behind the lines already received. Every line received before the request goes to the old file; every later line goes to the new one.
 2. A pending partial line is written to the old file as a | line; its remaining bytes go to the new file as a + line.
-3. The writer adds a closing marker naming the next file and the reason, then writes, syncs and closes the old file.
+3. The writer adds a closing marker naming the next file and the reason, writes both files, syncs the .bin file and then the text file, and closes both.
 4. For a rename, the closed file is renamed. Otherwise the next name comes from the naming algorithm.
 5. The writer opens the new file, writes its header and a marker naming the previous file.
 6. If any step fails, the logger enters Logger error with the incoming lines held in the spool, and the old file is left in place.
@@ -359,7 +359,8 @@ The assembler sits upstream of the spool and is unaffected by a failure; data ke
 Each boundary runs as the numbered steps above, and esl records which steps have finished. A retry resumes at the first unfinished step, so the closing marker is written once, a closed file is not closed again, and nothing is written twice. With raw capture on, every step applies to the text file and the .bin file together.
 
 - Failure while finishing the old files (closing marker, sync or close): the logger enters Logger error and the step is retried every 2 s, with later lines waiting behind it.
-- Failure to rename after closing: esl reopens the old files under their old names in append mode, writes a marker giving the reason, tells the user, and carries on. If the second rename of a pair fails, the first is undone. A failed rename is not retried.
+- Renames use the operating system’s own rename (MoveFileEx on Windows, rename on macOS and Linux), never copy and delete. If a rename fails after closing, esl renames back anything already renamed in the pair, reopens the old files under their old names in append mode, writes a marker giving the reason, tells the user, and carries on. A failed rename is not retried.
+- If the undo or the reopen also fails, the logger enters Logger error with the files closed under whatever names they now have, which the banner lists. Nothing is written to them again: on recovery esl opens a new pair through the naming algorithm and the waiting lines go there.
 - Failure to open the new files (New file, rotation, raw on): the logger enters Logger error and retries every 2 s. A half-opened pair is closed and both are retried together, so a text file never runs without its .bin partner.
 - Only the boundary at the head of the spool can be in progress. Later requests wait behind it in order. A New file request merges into a pending one, and a rotation that falls due while another is pending merges into it.
 
@@ -386,7 +387,7 @@ The default template is `{label}_{date}_{time}.log`, where label defaults to esp
 5. Extension: if the name does not end in .log or .txt, add .log. The base is the name without that extension.
 6. A base that matches a reserved Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), in any letter case, gets a leading underscore. An empty base becomes esl.
 7. Cut the base to 120 Unicode code points.
-8. If-exists rule: in suffix mode (default), use the first free name of base.log, base\_1.log, base\_2.log and so on. In append mode, append to the existing file after a new header. Neither mode overwrites. With raw capture on, the text and .bin files are named as a pair: a suffix is free only when neither name exists. Existence is checked through the file system itself, so its own rules on letter case and Unicode forms decide what counts as the same name.
+8. If-exists rule: in suffix mode (default), use the first free name of base.log, base\_1.log, base\_2.log and so on. In append mode, append to the existing file after a new header that records the starting raw offset. With raw capture on, esl appends only when both the text file and its .bin partner exist; if only one exists, it treats the name as taken and uses the suffix rule for a fresh pair, with a notice. The two files’ sizes are not compared, since they differ by design. Neither mode overwrites. With raw capture on, the text and .bin files are named as a pair: a suffix is free only when neither name exists. Existence is checked through the file system itself, so its own rules on letter case and Unicode forms decide what counts as the same name.
 9. Size rotation adds \_part2, \_part3 and so on to the current base, then applies step 8.
 10. Midnight rotation expands the template again (so {date} changes) and restarts the part count.
 11. When size and midnight rotation fall due together, esl rotates once and names both reasons in the marker.
@@ -505,9 +506,9 @@ The guarantee covers bytes the operating system delivers to esl while it is Conn
 
 ### The spool
 
-The spool is the single queue between the line assembler and the log writer. Its entries are data entries (a | or + line, each carrying the raw bytes consumed to produce it), markers and file boundary requests, in arrival order. Every received byte belongs to exactly one entry, so the held lines a banner reports are the data entries in the spool. Bytes still inside the assembler (an unfinished line, a pending CR, an unfinished ANSI sequence or UTF-8 character) are not in the spool and count as in flight.
+The spool is the single queue between the line assembler and the log writer. Its entries are data entries (a | or + line, each carrying the raw bytes consumed to produce it), markers, sent lines and file boundary requests, in arrival order. Markers, sent lines and boundary requests carry no received bytes and are never dropped. Every received byte belongs to exactly one entry, so the held lines a banner reports are the data entries in the spool. Bytes still inside the assembler (an unfinished line, a pending CR, an unfinished ANSI sequence or UTF-8 character) are not in the spool and count as in flight.
 
-The spool limit is counted in the raw bytes its entries carry: 64 MB by default (about ten minutes at 921600 baud), adjustable from 8 to 1024 MB with spoolMB or -spool-mb. When a new entry would pass the limit, esl drops the oldest data entries whole, never markers or boundary requests, so the text log and the raw file lose exactly the same bytes. If a | entry is dropped while its + continuation survives, the + line appears with no start; the loss marker written ahead of the next entry gives the dropped bytes and lines.
+The spool limit is counted in the raw bytes its entries carry: 64 MB by default (about ten minutes at 921600 baud), adjustable from 8 to 1024 MB with spoolMB or -spool-mb. When a new entry would pass the limit, esl drops the oldest data entries whole, never markers or boundary requests, so the text log and the raw file lose exactly the same bytes. The loss marker is written ahead of the next entry that reaches the file and gives the dropped bytes and lines. If that entry is a + line whose start was dropped, the marker says so, so a reader never joins it to the line above.
 
 The UI queue is separate and bounded at 2,000 lines, sent to the screen in batches 20 times a second. When it is full, lines are skipped on screen only, with a “lines not shown” notice.
 
@@ -515,33 +516,34 @@ A disk-backed spool was considered and rejected: when the log disk fails, a spoo
 
 ### Counters
 
-| Counter | Counts, in received bytes unless stated |
+| Counter | Counts |
 | --- | --- |
-| bytesRead | Bytes returned by the port |
-| bytesToText | Bytes in data entries written to the text log, whether they appear as text, as escapes, or were stripped |
-| bytesToRaw | Bytes written to the .bin file while raw capture is on |
-| bytesDropped | Bytes in data entries dropped from the spool |
-| bytesInFlight | Bytes in the assembler or the spool |
-| bytesEscaped | Bytes written as \\xNN escapes (part of bytesToText) |
-| bytesStripped | Bytes removed as ANSI sequences (part of bytesToText) |
-| textFileBytes | Bytes actually written to the text file, including timestamps, prefixes and markers |
-| linesRead, linesToText, linesDropped | The same, counted in data entries |
+| bytesRead | Received bytes returned by the port |
+| bytesAccountedText | Received bytes in data entries written to the text log. This is accounting, not file size: it includes bytes that appear as escapes and bytes stripped as ANSI sequences |
+| bytesToRaw | Received bytes written to the .bin file; here the count and the file size agree |
+| bytesDropped | Received bytes in data entries dropped from the spool |
+| bytesInFlight | Received bytes in the assembler or the spool |
+| bytesEscaped | Received bytes that appear in the text log as \\xNN escapes (part of bytesAccountedText) |
+| bytesStripped | Received bytes removed as ANSI sequences (part of bytesAccountedText) |
+| textFileBytes | Bytes physically written to the text file, including timestamps, prefixes, markers and sent lines |
+| bytesSent | Bytes sent to the board; never part of the received counters, and never written to the .bin file |
+| linesRead, linesAccountedText, linesDropped | The same as the byte counters, counted in data entries |
 
-Two invariants are checked in tests. First, bytesRead = bytesToText + bytesDropped + bytesInFlight at all times. Second, while raw capture is on, bytesToRaw and bytesToText counted from the start of the current file pair are equal after every completed batch, since both files are written from the same entries. The counters appear in the status bar tooltip, in each text file’s closing marker (with the .bin file’s final size), and in the --cli summary on exit.
+Each counter is kept at two scopes: the session (since esl or the --cli run started) and the current file pair (reset at every file boundary). Two invariants are checked in tests. On session counters, bytesRead = bytesAccountedText + bytesDropped + bytesInFlight at all times. On current-pair counters with raw capture on, bytesToRaw = bytesAccountedText after every completed batch, since both files are written from the same entries. Each text file’s closing marker carries both scopes and the .bin file’s final size; the status bar tooltip and the --cli exit summary show the session scope.
 
 ### Writing and syncing
 
-The log writer takes batches from the spool at least every 50 ms. For each batch it writes the text file, then the .bin file when raw capture is on; a batch is complete only when both writes succeed. A short write counts as a write failure. The unwritten remainder stays at the head of the spool, and recovery writes only the part that is missing, so neither file receives anything twice.
+The log writer takes batches from the spool at least every 50 ms. For each batch it writes the text file, then the .bin file when raw capture is on, and keeps a separate write cursor for each file: how many bytes of the batch that file has accepted. A batch is complete only when both cursors reach its end. A short write counts as a write failure, and each retry continues that file from its own cursor, so neither file gets bytes twice or misses any. The cursors live in memory only; after a process kill, the last batch can differ between the two files, which is within the crash exposure below.
 
-Every second by default (adjustable from 250 ms to 10 s) esl syncs the text file, then the .bin file. A sync cycle succeeds only when both syncs do. One second keeps wear and stalls low on the USB sticks a portable tool often runs from.
+Every second by default (adjustable from 250 ms to 10 s) esl syncs the .bin file, then the text file, and a sync cycle succeeds only when both do. Syncing the .bin file first means a text marker that has reached the disk never points at raw bytes that have not. One second keeps wear and stalls low on the USB sticks a portable tool often runs from.
 
-A failed sync on either file is treated as possible data loss on both. esl closes both files, reopens them in append mode, and writes a text marker giving the time of the last successful sync cycle and the raw offset at that time. It never retries a sync on the same file handle, because on some systems a repeated sync after a failure reports success without writing the data.
+A failed sync on either file is treated as possible data loss on both. esl closes both files, reopens them in append mode, and writes a text marker giving the time of the last successful sync cycle and the raw offset at that time. No new header is written; the files continue as the same pair. It never retries a sync on the same file handle, because on some systems a repeated sync after a failure reports success without writing the data.
 
 ### Exposure by failure
 
 | Failure | What can be missing from disk |
 | --- | --- |
-| esl crashes or is killed | Lines not yet written: the assembler’s pending partial line (up to 250 ms of bytes) and the spool’s unwritten tail (up to 50 ms). Written lines survive in the operating system’s cache |
+| esl crashes or is killed | Lines not yet written: the assembler’s pending partial line (up to 250 ms of bytes) and the spool’s unwritten tail (up to 50 ms), for the text and .bin files alike. Written lines survive in the operating system’s cache |
 | Power loss or operating system crash | Everything since the last successful sync, plus the above, and only if the file system and drive honour sync requests. Removable drives and FAT or exFAT volumes may not, so this is measured per medium |
 | Disk full, folder removed, permission lost | Nothing until the spool fills; then the oldest data lines, counted |
 
@@ -619,6 +621,8 @@ Each board is checked against every row of the DTR and RTS table, and the result
 - [ ] A USB stick holding the log is pulled mid-run and put back: Logger error shows, both files are reopened in append mode after recovery, and the sync-failure marker is present.
 - [ ] With raw capture on, only the .bin file is made unwritable mid-run: the banner names the .bin file, both files pause, and after recovery the two files agree with the counters.
 - [ ] The same with only the text file failing.
+- [ ] A failure injected during the second file’s write of a batch, followed by killing esl before recovery: both files are readable and differ by at most that last batch.
+- [ ] A rename where the second rename and then the undo both fail: Logger error lists the actual file names, nothing more is written to those files, and recovery opens a new pair.
 - [ ] With raw capture on, the session’s .bin files joined in order equal the bytes sent, less exactly the dropped entries the loss markers report, across renames, rotations and a spool overflow.
 - [ ] Log folder not writable at start: the desktop app shows the error and the fallback location; esl --cli exits with code 3.
 - [ ] esl --cli stopped after a spool overflow exits with code 4 and prints the counters.
