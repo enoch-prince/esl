@@ -20,8 +20,31 @@ See [spec.md](spec.md) for the full requirements, log format, failure handling, 
 The specification calls for Go, `go.bug.st/serial` for serial access, Wails v3 for the desktop window, and a TypeScript/CSS frontend built with Vite. Windows 10/11 are the primary targets; macOS and Linux builds are also planned.
 
 ## Development
+Requirements: Go 1.27+.
 
-Build and run instructions will be added when the application and its build configuration are in place. The current repository does not yet include an executable or implementation to build.
+Run unit tests:
+
+```sh
+go test ./...
+```
+
+Build the current implementation:
+
+```sh
+go build -o esl.exe ./cmd/esl
+```
+
+List ports:
+
+```sh
+esl.exe -list
+```
+
+Run headless logging:
+
+```sh
+esl.exe --cli -port COM5 -baud 115200 -out ./logs
+```
 
 ## License
 

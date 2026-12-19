@@ -18,6 +18,14 @@ coverage.txt
 coverage.xml
 *.coverprofile
 profile.cov
+/esl
+/esl.exe
+/esl.json
+/esl.lock
+/esl.json.bad*
+logs/
+frontend/node_modules/
+frontend/dist/
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
