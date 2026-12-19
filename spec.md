@@ -337,7 +337,19 @@ With raw capture on (LG-12 or -raw), esl writes every received byte, unchanged a
 - Naming: the same base and suffix as its text file, with .bin in place of .log or .txt. The pair is named together (naming step 8).
 - Finding events: while raw capture is on, the text header names its .bin file and every marker in the text log carries raw@N. N is the absolute byte offset from the start of the current .bin file, that is, its size at that moment; in append mode N starts at the existing file’s size. With raw capture off, markers carry no raw@N.
 - One stream, shared fate: both files are written from the same spool entries and share boundaries, syncs and errors. A failure on either file pauses both, so they never drift apart, and raw capture never stops silently.
-- Turning raw capture on or off is a file boundary operation, so each text file has one .bin partner for its whole length or none. Turning it off is allowed during Logger error, and lets the text log recover on its own when only the .bin file is failing.
+- Turning raw capture on or off is a file boundary operation, so each text file has one .bin partner for its whole length or none. Turning it off is allowed during Logger error; when the .bin file is the one failing, it follows the raw cutover below instead of the normal boundary steps.
+
+### Raw cutover during a .bin failure
+
+The normal boundary steps sync and close both files, which cannot complete while the .bin file is failing. Turning raw capture off while the logger is in Logger error because of the .bin file therefore runs a cutover that gives up on the .bin file and keeps the text log going:
+
+1. The writer stops retrying the .bin file at once. The batch it was stuck on is finished in the text file only, continuing from the text write position. The cutover point is the end of that batch; entries queued behind it keep their order and go to the new text file.
+2. The .bin file is abandoned: its handle is closed with any error ignored, and it is not synced, renamed or written again. It stays on disk as it is, possibly shorter than its text partner.
+3. The old text file gets a closing marker stating that raw capture was abandoned, the .bin file’s name, raw@N (bytes handed to the operating system for it), raw@M (bytes confirmed by its last successful sync), and K, the number of received bytes in this text file that are not in the .bin file. The text file is then synced and closed.
+4. A new text file opens through the naming algorithm with no .bin partner. Its header says raw capture is off and names the previous file.
+5. K is added to bytesRawAbandoned. Nothing is dropped: those bytes are all in the text log.
+6. If the text file is failing too, the text steps (3 and 4) retry as a normal boundary, resuming at the first unfinished step. The abandoned .bin file is never retried.
+7. Logger error clears once the new text file accepts writes. Turning raw capture back on later is a normal boundary that opens a new pair.
 
 ### File boundaries
 
@@ -528,8 +540,9 @@ A disk-backed spool was considered and rejected: when the log disk fails, a spoo
 | textFileBytes | Bytes physically written to the text file, including timestamps, prefixes, markers and sent lines |
 | bytesSent | Bytes sent to the board; never part of the received counters, and never written to the .bin file |
 | linesRead, linesAccountedText, linesDropped | The same as the byte counters, counted in data entries |
+| bytesRawAbandoned | Received bytes written to the text log but missing from a .bin file abandoned in a raw cutover |
 
-Each counter is kept at two scopes: the session (since esl or the --cli run started) and the current file pair (reset at every file boundary). Two invariants are checked in tests. On session counters, bytesRead = bytesAccountedText + bytesDropped + bytesInFlight at all times. On current-pair counters with raw capture on, bytesToRaw = bytesAccountedText after every completed batch, since both files are written from the same entries. Each text file’s closing marker carries both scopes and the .bin file’s final size; the status bar tooltip and the --cli exit summary show the session scope.
+Each counter is kept at two scopes: the session (since esl or the --cli run started) and the current file pair (reset at every file boundary). Two invariants are checked in tests. On session counters, bytesRead = bytesAccountedText + bytesDropped + bytesInFlight at all times. On current-pair counters with raw capture on, bytesToRaw = bytesAccountedText after every completed batch, since both files are written from the same entries. For a pair whose .bin file was abandoned, bytesToRaw + bytesRawAbandoned = bytesAccountedText. Each text file’s closing marker carries both scopes and the .bin file’s final size; the status bar tooltip and the --cli exit summary show the session scope.
 
 ### Writing and syncing
 
@@ -576,7 +589,7 @@ The core package takes an injected clock, so every test is repeatable. Table-dri
 
 - The line assembler: CRLF, a lone CR, CR as the last byte of a read, lines split across reads, the 250 ms partial flush, the 4096-byte split falling inside a UTF-8 character, inside an ANSI sequence, or in a run of invalid bytes (each with its exact expected output), ANSI sequences split across reads, UTF-8 characters split across reads, and every invalid UTF-8 case listed in Line assembly, with the counter invariant checked after every case.
 - The naming algorithm: every token, path separators and .. in the template, reserved Windows names, the 120-character limit, the if-exists suffixes, part numbering, and size and midnight rotation falling due together.
-- File boundary operations, checked against a fake file system that can fail on open, write, sync or rename, on the text file, the .bin file or both, with every retry checked for duplicated or missing bytes.
+- File boundary operations, checked against a fake file system that can fail on open, write, sync or rename, on the text file, the .bin file or both, with every retry checked for duplicated or missing bytes. This includes a raw cutover while the .bin file keeps failing, with and without the text file failing at the same time.
 - Reset banners captured from each supported family, plus false positives.
 - Device identity matching, including a missing serial number and two matching ports.
 - The connection state machine, driven by a fake port and a fake enumerator that can vanish, reappear, report busy or return errors on cue.
@@ -621,6 +634,7 @@ Each board is checked against every row of the DTR and RTS table, and the result
 - [ ] A USB stick holding the log is pulled mid-run and put back: Logger error shows, both files are reopened in append mode after recovery, and the sync-failure marker is present.
 - [ ] With raw capture on, only the .bin file is made unwritable mid-run: the banner names the .bin file, both files pause, and after recovery the two files agree with the counters.
 - [ ] The same with only the text file failing.
+- [ ] With raw capture on, the .bin file is made permanently unwritable mid-run and the user turns raw capture off: Logger error clears within 2 s; the old text file ends with the cutover marker giving N, M and K; K equals bytesRawAbandoned; the new text file has no .bin partner; and the text files together hold every received line, with nothing dropped.
 - [ ] A failure injected during the second file’s write of a batch, followed by killing esl before recovery: both files are readable and differ by at most that last batch.
 - [ ] A rename where the second rename and then the undo both fail: Logger error lists the actual file names, nothing more is written to those files, and recovery opens a new pair.
 - [ ] With raw capture on, the session’s .bin files joined in order equal the bytes sent, less exactly the dropped entries the loss markers report, across renames, rotations and a spool overflow.
