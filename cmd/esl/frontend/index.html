@@ -1,7 +1,115 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>embedded-serial-logger</title><link rel="stylesheet" href="/styles.css"></head><body><main>
-<section class="connection bar"><select id="port"><option>Refresh ports...</option></select><button id="refresh">Refresh</button><input id="baud" value="115200"><button id="connect" class="primary">Connect</button><label><input id="reconnect" type="checkbox" checked>Auto reconnect</label><select id="openPolicy"><option value="hold-low">Hold low</option><option value="reset">Reset on connect</option><option value="assert-both">Assert both</option></select><button id="reset">Reset</button><button id="boot">Boot</button><button id="release">Release</button></section>
-<section class="logging bar"><label><input id="logging" type="checkbox" checked>Logging</label><button>Folder</button><input id="template" value="{label}_{date}_{time}.log"><button>Rename</button><button>New file</button><button>Insert note</button></section>
-<section class="console"><div class="tools"><input id="filter" placeholder="Filter"><input id="search" placeholder="Search"><label><input type="checkbox" checked>Timestamps</label><button>Hex</button><button id="clear">Clear</button><button id="latest">Jump to latest</button></div><pre id="output"></pre></section>
-<section class="send bar"><input id="sendInput" placeholder="Enter command"><select><option>CRLF</option><option>LF</option><option>CR</option><option>None</option></select><button class="primary">Send</button></section>
-<footer class="status"><span class="dot"></span><span>Idle</span><span>No port</span><span>115200 baud</span><span>0 bytes | 0 lines | 0 resets</span><span>No log file</span></footer>
-</main><script src="/app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Embedded Serial Logger</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main>
+    <header class="app-header">
+      <div>
+        <h1>Serial monitor</h1>
+        <p>Connect to a device to view and log its serial output.</p>
+      </div>
+    </header>
+
+    <section class="connection panel" aria-label="Connection">
+      <label class="field port-field">Serial port
+        <span class="input-row">
+          <select id="port" aria-label="Serial port" disabled>
+            <option value="">Loading ports...</option>
+          </select>
+          <button id="refresh" type="button" title="Rescan available serial ports">Refresh</button>
+        </span>
+      </label>
+      <label class="field baud-field">Baud rate
+        <input id="baud" type="number" min="50" max="4000000" step="1" value="115200">
+      </label>
+      <label class="field policy-field">On connect
+        <select id="openPolicy">
+          <option value="hold-low">Hold reset lines low</option>
+          <option value="reset">Reset device</option>
+          <option value="assert-both">Assert DTR + RTS</option>
+        </select>
+      </label>
+      <label class="field line-field">Reset line
+        <select id="resetLine">
+          <option value="RTS">RTS</option>
+          <option value="DTR">DTR</option>
+        </select>
+      </label>
+      <label class="line-toggle reconnect-toggle" title="Follow the selected USB device after it disconnects">
+        <input id="autoReconnect" type="checkbox" checked> Auto reconnect
+      </label>
+      <button id="connect" class="primary connect-button" type="button" disabled>Select a port</button>
+      <div class="device-actions">
+        <label class="line-toggle" title="Connect to enable manual control of modem lines"><input id="dtr" type="checkbox" disabled> DTR</label>
+        <label class="line-toggle" title="Connect to enable manual control of modem lines"><input id="rts" type="checkbox" disabled> RTS</label>
+        <button id="reset" type="button" disabled title="Connect to enable Reset">Reset</button>
+        <button id="boot" type="button" disabled title="Connect to enable Boot">Boot</button>
+        <button id="release" type="button" disabled title="Connect to enable Release">Release</button>
+      </div>
+    </section>
+
+    <section class="logging panel" aria-label="Logging">
+      <label class="toggle"><input id="logging" type="checkbox" checked> Log to file</label>
+      <span class="muted">Saved in the <code>logs</code> folder beside the executable</span>
+      <span id="logStatus" class="log-status">Logging starts when connected</span>
+    </section>
+
+    <section class="console panel" aria-label="Serial output">
+      <div class="console-toolbar">
+        <label class="search-field">Filter output
+          <input id="filter" type="search" placeholder="Type to filter lines">
+        </label>
+        <label class="search-field">Find
+          <input id="search" type="search" placeholder="Find in received lines">
+        </label>
+        <label class="toggle"><input id="timestamps" type="checkbox" checked> Timestamps</label>
+        <label class="toggle"><input id="hex" type="checkbox"> Hex</label>
+        <button id="clear" type="button">Clear view</button>
+        <button id="latest" type="button">Jump to latest</button>
+        <span id="searchStatus" class="search-status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="output" role="log" aria-live="off" aria-label="Serial output">
+        <p class="empty-state">No serial data yet. Connect to a port to start monitoring.</p>
+      </div>
+    </section>
+
+    <section class="send panel" aria-label="Send command">
+      <label class="send-input">Send to device
+        <input id="sendInput" type="text" placeholder="Connect to enable sending" autocomplete="off" disabled>
+      </label>
+      <label class="field ending-field">Line ending
+        <select id="ending" disabled>
+          <option value="crlf">CRLF</option>
+          <option value="lf">LF</option>
+          <option value="cr">CR</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+      <button id="send" class="primary" type="button" disabled title="Connect to enable sending">Send</button>
+    </section>
+
+    <footer class="status panel" aria-label="Session status">
+      <div id="connectionSummary" class="connection-summary">
+        <span id="statusDot" class="status-dot"></span>
+        <strong id="connectionState">Idle</strong>
+        <span id="statusMessage" aria-live="polite">Select a port and baud rate, then connect.</span>
+      </div>
+      <div class="status-metrics">
+        <span>Port <strong id="statusPort">—</strong></span>
+        <span>Baud <strong id="statusBaud">—</strong></span>
+        <span>Received <strong id="statusBytes">0 bytes</strong> · <strong id="statusLines">0 lines</strong></span>
+        <span>Resets <strong id="statusResets">0</strong></span>
+        <span>Session <strong id="statusDuration">00:00</strong></span>
+        <span>Logger <strong id="statusLogger">On (when connected)</strong></span>
+        <span>File <strong id="statusFile">No log file</strong></span>
+      </div>
+    </footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

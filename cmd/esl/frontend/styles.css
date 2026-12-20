@@ -1,1 +1,122 @@
-:root{color-scheme:light dark;font-family:Segoe UI,sans-serif}*{box-sizing:border-box}body{margin:0}main{height:100vh;display:grid;grid-template-rows:auto auto minmax(180px,1fr) auto 28px}.bar,.tools{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid #d7dbe0}input,select,button{min-height:30px;border:1px solid #b9c0c8;border-radius:4px;padding:5px 7px}button{cursor:pointer}.primary{background:#1976d2;color:white;border-color:#1976d2}.logging input{flex:1}.console{min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr)}.tools input{width:180px}#output{margin:0;overflow:auto;padding:10px;font:13px/1.45 Consolas,monospace}.send input{flex:1}.status{display:flex;align-items:center;gap:12px;padding:5px 10px;font-size:12px}.dot{width:9px;height:9px;border-radius:50%;background:#9099a3}@media(prefers-color-scheme:dark){body{background:#202124;color:#e8eaed}.bar,.console,.tools{background:#292a2d;border-color:#45474a}}
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", sans-serif;
+  color: #e7eaf0;
+  background: #191b1f;
+  --surface: #24272d;
+  --surface-raised: #2b2f36;
+  --border: #414751;
+  --muted: #a4acb8;
+  --accent: #3792f2;
+  --good: #4bc28a;
+  --bad: #f06b6b;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 720px; }
+button, input, select { font: inherit; color: inherit; }
+button, input, select {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+}
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: #7e8998; background: #353a43; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button:disabled, input:disabled, select:disabled {
+  cursor: not-allowed;
+  opacity: .48;
+}
+button.primary { border-color: var(--accent); background: var(--accent); color: white; font-weight: 600; }
+button.primary:hover:not(:disabled) { background: #2380df; }
+
+main {
+  height: 100vh;
+  min-height: 480px;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  gap: 1px;
+  background: var(--border);
+}
+.app-header, .panel { background: var(--surface); }
+.app-header { padding: 12px 18px 10px; }
+h1 { margin: 0; font-size: 18px; font-weight: 650; }
+.app-header p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+
+.connection, .logging, .console-toolbar, .send { display: flex; align-items: end; gap: 10px; padding: 10px 14px; }
+.field, .search-field, .send-input { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.field select, .field input, .search-field input, .send-input input { width: 100%; color: #f0f2f5; font-size: 13px; font-weight: 400; }
+.input-row { display: flex; gap: 6px; }
+.port-field { flex: 1 1 235px; min-width: 170px; }
+.baud-field { flex: 0 1 115px; min-width: 90px; }
+.policy-field { flex: 0 1 180px; min-width: 145px; }
+.line-field { flex: 0 0 86px; }
+.connect-button { align-self: end; min-width: 98px; }
+.device-actions { display: flex; align-items: center; gap: 6px; }
+.line-toggle { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.line-toggle input, .toggle input { accent-color: var(--accent); }
+
+.logging { align-items: center; min-height: 48px; }
+.toggle { display: inline-flex; align-items: center; gap: 7px; color: #e7eaf0; font-size: 12px; white-space: nowrap; }
+.muted { color: var(--muted); font-size: 12px; }
+code { color: #c9d6e8; }
+.log-status { margin-left: auto; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+.console { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.console-toolbar { align-items: end; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.search-field { flex: 1 1 150px; max-width: 230px; }
+.search-status { color: var(--muted); font-size: 11px; }
+.console-toolbar .toggle { min-height: 34px; }
+#output {
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px;
+  background: #1b1d21;
+  color: #e6e8ec;
+  font: 13px/1.5 Consolas, "Cascadia Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.output-line { display: flex; gap: 12px; min-height: 19px; white-space: pre-wrap; }
+.timestamp { flex: 0 0 auto; color: #8793a3; }
+.line-text { min-width: 0; }
+.empty-state { margin: 4px 0; color: #8993a1; font: 13px "Segoe UI", sans-serif; }
+
+.send { align-items: end; }
+.send-input { flex: 1; min-width: 180px; }
+.ending-field { flex: 0 0 100px; }
+
+.status { padding: 8px 14px 9px; font-size: 11px; }
+.connection-summary { display: flex; align-items: center; gap: 8px; min-height: 18px; }
+.connection-summary strong { white-space: nowrap; }
+#statusMessage { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.error-text { color: #ff9a9a !important; }
+.status-dot { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; background: #8d96a3; }
+.status-dot.connected { background: var(--good); box-shadow: 0 0 7px #4bc28a66; }
+.status-dot.connecting, .status-dot.waiting-for-device, .status-dot.port-busy, .status-dot.ambiguous { background: #f3bb59; }
+.status-dot.error { background: var(--bad); }
+.status-dot.released { background: #bd8cff; }
+.status-metrics { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 5px 0 0 17px; color: var(--muted); }
+.status-metrics strong { color: #e4e8ee; font-weight: 500; }
+#statusFile { display: inline-block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
+
+@media (prefers-color-scheme: light) {
+  :root { color-scheme: light; color: #222832; background: #e9edf2; --surface: #fff; --surface-raised: #f6f7f9; --border: #d3d9e1; --muted: #5d6877; --good: #158a56; }
+  button, input, select { color: #222832; }
+  .field select, .field input, .search-field input, .send-input input { color: #222832; }
+  .toggle { color: #222832; }
+  #output { background: #fff; color: #202630; }
+  .status-metrics strong { color: #222832; }
+  code { color: #334d69; }
+}
+
+@media (max-width: 850px) {
+  .connection { flex-wrap: wrap; }
+  .port-field { flex-basis: 210px; }
+  .device-actions { flex: 1 0 100%; }
+  .status-metrics { gap: 5px 10px; }
+}

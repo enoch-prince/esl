@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -28,14 +27,9 @@ func main() { os.Exit(run()) }
 
 func run() int {
 	exe, _ := os.Executable()
-	cli := false
-	for _, arg := range os.Args[1:] {
-		if arg == "--cli" || arg == "-cli" {
-			cli = true
-		}
-	}
 	fs := flag.NewFlagSet("esl", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	cli := fs.Bool("cli", false, "headless logging mode")
 	list := fs.Bool("list", false, "list ports")
 	config := fs.String("config", "", "settings file")
 	portName := fs.String("port", "", "port name")
@@ -61,11 +55,16 @@ func run() int {
 	resetLine := fs.String("reset-line", "", "rts or dtr")
 	spoolMB := fs.Int("spool-mb", 0, "spool limit")
 	raw := fs.Bool("raw", false, "raw .bin capture")
-	_ = fs.Parse(os.Args[1:])
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
 	if *list {
 		return listPorts()
 	}
-	if !cli {
+	if !*cli {
 		return desktop()
 	}
 
@@ -405,10 +404,15 @@ func desktop() int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	executable, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "could not locate executable:", err)
+		return 1
+	}
 	app := application.New(application.Options{
 		Name: "embedded-serial-logger",
 		Assets: application.AssetOptions{
-			Handler: http.FileServer(http.FS(sub)),
+			Handler: desktopHandler(sub, newDesktopState(executable)),
 		},
 	})
 	app.Window.NewWithOptions(application.WebviewWindowOptions{

@@ -1,23 +1,23 @@
 # embedded-serial-logger
 
-**embedded-serial-logger** (`esl`) is a planned desktop serial monitor and logger for microcontrollers. It is designed for long-running text captures, with automatic reconnect across resets and USB re-enumeration, timestamped logs, and an optional byte-exact `.bin` capture.
+**embedded-serial-logger** (`esl`) is a desktop serial monitor and logger for microcontrollers. It is designed for long-running text captures, with automatic reconnect across resets and USB re-enumeration, timestamped logs, and an optional byte-exact `.bin` capture.
 
-> **Project status:** This repository currently contains the product specification, not a working application. The features and build details below describe the plan and are not yet available.
+> **Project status:** The desktop app and CLI are working baselines, but the full v1 acceptance criteria in [spec.md](spec.md) are not yet complete.
 
-## Planned v1
+## Available now
 
-- Monitor one serial device at a time, including native USB and USB-to-serial adapters.
-- Reconnect when a device resets, is unplugged, or receives a new port name.
-- Write timestamped text logs with rotation, event markers, and notes.
-- Optionally capture the received byte stream to a paired `.bin` file.
-- Filter and search the console, inspect received data in hex, and send commands.
-- Run either as a desktop app or in headless command-line mode.
+- Refresh and select serial ports from the desktop app.
+- Connect, receive serial data, send commands with a selected line ending, and disconnect.
+- Configure baud rate, DTR/RTS open policy, reset line, and auto-reconnect.
+- Use Reset, Boot, Release, DTR, and RTS controls while connected.
+- Write a basic timestamped text log to the `logs` folder beside the executable.
+- Run headless logging with `--cli`.
 
-See [spec.md](spec.md) for the full requirements, log format, failure handling, and acceptance tests.
+Advanced framing controls, full logging management and recovery, raw capture, remaining settings persistence (such as window and last-device state), automatic release-resume triggers, and some of the specified display and search behavior are still in progress. Release currently requires a manual reconnect after flashing. See [spec.md](spec.md) for requirements and acceptance criteria.
 
-## Planned technology and platforms
+## Technology and platforms
 
-The specification calls for Go, `go.bug.st/serial` for serial access, Wails v3 for the desktop window, and a TypeScript/CSS frontend built with Vite. Windows 10/11 are the primary targets; macOS and Linux builds are also planned.
+The app uses Go, `go.bug.st/serial` for serial access, Wails v3 for the desktop window, and an embedded HTML/CSS/JavaScript frontend. Windows 10/11 are the primary targets.
 
 ## Development
 Requirements: Go 1.27+.
