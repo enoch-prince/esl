@@ -11,6 +11,11 @@ let autoScroll = true;
 let preferencesPending = false;
 let serialOptionsInitialized = false;
 let localError = '';
+let portNotice = '';
+let portRefreshInProgress = false;
+let portsLoaded = false;
+let portListSignature = '';
+let manualPortRefreshInProgress = false;
 
 async function api(path, body) {
   const options = body === undefined
@@ -30,36 +35,53 @@ function showMessage(message, isError = false) {
   statusMessage.classList.toggle('error-text', isError);
 }
 
-async function refreshPorts() {
+async function refreshPorts(manual = false) {
   if (sessionState && ['Connected', 'Connecting'].includes(sessionState.status)) return;
-  refreshButton.disabled = true;
-  portSelect.disabled = true;
+  if (portRefreshInProgress) return;
+  portRefreshInProgress = true;
+  if (manual) {
+    manualPortRefreshInProgress = true;
+    refreshButton.disabled = true;
+  }
   const previous = portSelect.value;
-  portSelect.replaceChildren(new Option('Scanning ports…', ''));
   try {
     const result = await api('/api/ports');
-    portSelect.replaceChildren();
-    if (!result.ports.length) {
-      portSelect.add(new Option('No serial ports found', ''));
-      showMessage('No serial ports found. Connect a device and refresh.');
-      return;
+    const signature = JSON.stringify(result.ports);
+    if (!portsLoaded || signature !== portListSignature) {
+      portSelect.replaceChildren();
+      if (!result.ports.length) {
+        portSelect.add(new Option('No serial ports found', ''));
+      } else {
+        portSelect.add(new Option('Select a port…', ''));
+        for (const port of result.ports) {
+          const identity = port.vid && port.pid ? ` · ${port.vid}:${port.pid}` : '';
+          const description = port.product ? ` — ${port.product}` : '';
+          const serial = port.serialNumber ? ` · SN ${port.serialNumber}` : '';
+          portSelect.add(new Option(`${port.name}${identity}${serial}${description}`, port.name));
+        }
+      }
+      portListSignature = signature;
+      portsLoaded = true;
+      if (result.ports.some(port => port.name === previous)) portSelect.value = previous;
+      else portSelect.value = '';
     }
-    portSelect.add(new Option('Select a port…', ''));
-    for (const port of result.ports) {
-      const identity = port.vid && port.pid ? ` · ${port.vid}:${port.pid}` : '';
-      const description = port.product ? ` — ${port.product}` : '';
-      const serial = port.serialNumber ? ` · SN ${port.serialNumber}` : '';
-      portSelect.add(new Option(`${port.name}${identity}${serial}${description}`, port.name));
-    }
-    if (result.ports.some(port => port.name === previous)) portSelect.value = previous;
-    portSelect.disabled = false;
+    portNotice = result.ports.length
+      ? ''
+      : 'No serial ports found. Connect a device and refresh.';
+    portSelect.disabled = result.ports.length === 0;
     updateConnectButton();
-    showMessage(`${result.ports.length} serial port${result.ports.length === 1 ? '' : 's'} available.`);
   } catch (error) {
-    portSelect.replaceChildren(new Option('Could not load ports', ''));
-    showMessage(error.message, true);
+    if (!portsLoaded) {
+      portSelect.replaceChildren(new Option('Could not load ports', ''));
+      portSelect.disabled = true;
+    }
+    portNotice = `Could not refresh serial ports: ${error.message}`;
   } finally {
-    refreshButton.disabled = false;
+    portRefreshInProgress = false;
+    if (manual) {
+      manualPortRefreshInProgress = false;
+      refreshButton.disabled = false;
+    }
     updateConnectButton();
   }
 }
@@ -93,8 +115,9 @@ function updateConnectButton() {
 function updateState(state) {
   sessionState = state;
   document.getElementById('connectionState').textContent = state.status;
-  document.getElementById('statusMessage').textContent = localError || state.message || '';
-  document.getElementById('statusMessage').classList.toggle('error-text', Boolean(localError) || state.status === 'Error' || state.loggerStatus.startsWith('Error'));
+  const message = localError || (state.status === 'Idle' ? portNotice : '') || state.message || '';
+  document.getElementById('statusMessage').textContent = message;
+  document.getElementById('statusMessage').classList.toggle('error-text', Boolean(localError) || portNotice.startsWith('Could not refresh') || state.status === 'Error' || state.loggerStatus.startsWith('Error'));
   document.getElementById('statusDot').className = `status-dot ${state.status.toLowerCase().replaceAll(' ', '-')}`;
   const identity = state.vid && state.pid ? ` · ${state.vid}:${state.pid}` : '';
   document.getElementById('statusPort').textContent = state.port ? `${state.port}${identity}` : '—';
@@ -127,8 +150,9 @@ function updateState(state) {
     portSelect.add(new Option(state.port, state.port));
   }
   if (connected && state.port) portSelect.value = state.port;
-  portSelect.disabled = connected || connecting;
-  refreshButton.disabled = connected || connecting;
+  portSelect.disabled = connected || connecting || !portsLoaded ||
+    !Array.from(portSelect.options).some(option => option.value);
+  refreshButton.disabled = connected || connecting || manualPortRefreshInProgress;
   baudInput.disabled = connected || connecting;
   document.getElementById('openPolicy').disabled = connected || connecting;
   document.getElementById('resetLine').disabled = connected || connecting;
@@ -148,14 +172,16 @@ function updateState(state) {
   document.getElementById('rts').checked = state.rts;
   updateConnectButton();
 
+  let linesChanged = false;
   for (const event of state.events) {
     if (event.id <= eventCursor) continue;
     eventCursor = event.id;
     lines.push(event);
     if (lines.length > 2000) lines.shift();
+    linesChanged = true;
   }
   if (state.nextEventID > eventCursor) eventCursor = state.nextEventID;
-  renderLines();
+  if (linesChanged) renderLines();
 }
 
 function formatDuration(seconds) {
@@ -288,7 +314,7 @@ async function runAction(action) {
   }
 }
 
-document.getElementById('refresh').addEventListener('click', refreshPorts);
+document.getElementById('refresh').addEventListener('click', () => refreshPorts(true));
 portSelect.addEventListener('change', updateConnectButton);
 document.getElementById('connect').addEventListener('click', connectOrDisconnect);
 document.getElementById('send').addEventListener('click', sendCommand);
